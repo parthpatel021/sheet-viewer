@@ -1,0 +1,120 @@
+{
+  "name": "sheet-viewer",
+  "displayName": "Sheet Viewer",
+  "description": "View and edit Excel (.xlsx, .xls, .ods) and CSV/TSV files as a spreadsheet grid inside VS Code.",
+  "version": "0.1.0",
+  "publisher": "ParthPatel",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/parthpatel021/sheet-viewer"
+  },
+  "bugs": {
+    "url": "https://github.com/parthpatel021/sheet-viewer/issues"
+  },
+  "homepage": "https://github.com/parthpatel021/sheet-viewer#readme",
+  "icon": "assets/icon.png",
+  "engines": {
+    "vscode": "^1.74.0"
+  },
+  "categories": [
+    "Visualization",
+    "Other"
+  ],
+  "keywords": [
+    "excel",
+    "xlsx",
+    "csv",
+    "tsv",
+    "spreadsheet",
+    "viewer"
+  ],
+  "main": "./out/extension.js",
+  "contributes": {
+    "customEditors": [
+      {
+        "viewType": "sheetViewer.workbook",
+        "displayName": "Sheet Viewer",
+        "selector": [
+          { "filenamePattern": "*.xlsx" },
+          { "filenamePattern": "*.xlsm" },
+          { "filenamePattern": "*.xlsb" },
+          { "filenamePattern": "*.xls" },
+          { "filenamePattern": "*.ods" }
+        ],
+        "priority": "default"
+      },
+      {
+        "viewType": "sheetViewer.csv",
+        "displayName": "Sheet Viewer (CSV)",
+        "selector": [
+          { "filenamePattern": "*.csv" },
+          { "filenamePattern": "*.tsv" }
+        ],
+        "priority": "option"
+      }
+    ],
+    "commands": [
+      {
+        "command": "sheetViewer.openAsSheet",
+        "title": "Open as Spreadsheet",
+        "category": "Sheet Viewer",
+        "icon": "$(table)"
+      },
+      {
+        "command": "sheetViewer.openAsText",
+        "title": "Open as Text",
+        "category": "Sheet Viewer",
+        "icon": "$(go-to-file)"
+      }
+    ],
+    "menus": {
+      "editor/title": [
+        {
+          "command": "sheetViewer.openAsSheet",
+          "when": "resourceExtname =~ /^\\.(csv|tsv)$/i && activeEditor == workbench.editors.files.textFileEditor",
+          "group": "navigation"
+        },
+        {
+          "command": "sheetViewer.openAsText",
+          "when": "activeCustomEditorId == sheetViewer.csv",
+          "group": "navigation"
+        }
+      ],
+      "explorer/context": [
+        {
+          "command": "sheetViewer.openAsSheet",
+          "when": "resourceExtname =~ /^\\.(csv|tsv)$/i",
+          "group": "navigation"
+        }
+      ],
+      "commandPalette": [
+        {
+          "command": "sheetViewer.openAsSheet",
+          "when": "resourceExtname =~ /^\\.(csv|tsv)$/i"
+        },
+        {
+          "command": "sheetViewer.openAsText",
+          "when": "activeCustomEditorId == sheetViewer.csv"
+        }
+      ]
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "compile": "tsc -p ./",
+    "watch": "tsc -watch -p ./",
+    "lint": "eslint src",
+    "vsce:package": "vsce package"
+  },
+  "devDependencies": {
+    "@types/node": "22.x",
+    "@types/vscode": "^1.74.0",
+    "eslint": "^9.39.2",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.54.0"
+  },
+  "dependencies": {
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
+  }
+}

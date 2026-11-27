@@ -1,0 +1,17 @@
+.vscode/**
+.vscode-test/**
+src/**
+.gitignore
+.yarnrc
+vsc-extension-quickstart.md
+**/tsconfig.json
+**/eslint.config.mjs
+**/*.map
+**/*.ts
+**/.vscode-test.*
+node_modules/xlsx/dist/**
+!node_modules/xlsx/dist/cpexcel.js
+node_modules/xlsx/bin/**
+node_modules/xlsx/xlsx.mjs
+node_modules/xlsx/xlsxworker.js
+*.vsix
