@@ -2,7 +2,7 @@
   "name": "sheet-viewer",
   "displayName": "Sheet Viewer",
   "description": "View and edit Excel (.xlsx, .xls, .ods) and CSV/TSV files as a spreadsheet grid inside VS Code.",
-  "version": "0.1.0",
+  "version": "0.1.1",
   "publisher": "ParthPatel",
   "license": "MIT",
   "repository": {
@@ -42,11 +42,21 @@
         "viewType": "sheetViewer.workbook",
         "displayName": "Sheet Viewer",
         "selector": [
-          { "filenamePattern": "*.xlsx" },
-          { "filenamePattern": "*.xlsm" },
-          { "filenamePattern": "*.xlsb" },
-          { "filenamePattern": "*.xls" },
-          { "filenamePattern": "*.ods" }
+          {
+            "filenamePattern": "*.xlsx"
+          },
+          {
+            "filenamePattern": "*.xlsm"
+          },
+          {
+            "filenamePattern": "*.xlsb"
+          },
+          {
+            "filenamePattern": "*.xls"
+          },
+          {
+            "filenamePattern": "*.ods"
+          }
         ],
         "priority": "default"
       },
@@ -54,8 +64,12 @@
         "viewType": "sheetViewer.csv",
         "displayName": "Sheet Viewer (CSV)",
         "selector": [
-          { "filenamePattern": "*.csv" },
-          { "filenamePattern": "*.tsv" }
+          {
+            "filenamePattern": "*.csv"
+          },
+          {
+            "filenamePattern": "*.tsv"
+          }
         ],
         "priority": "option"
       }

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-11-28
+
 ### Added
 
 - `FEATURES.md` with the full feature list, keyboard shortcuts and limits.
@@ -16,6 +18,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - Shorter README focused on the main features.
+
+### Fixed
+
+- Marketplace version badge in the README (the shields.io badge was retired).
+- Manifest lists its activation events, so older `vsce` versions can package and publish it.
 
 ## [0.1.0] - 2026-11-28
 
@@ -33,5 +40,6 @@ First release.
 - Excel files are saved by changing only the edited cells, keeping formatting, charts and macros.
 - Automatic reload when the file changes on disk.
 
-[Unreleased]: https://github.com/parthpatel021/sheet-viewer/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/parthpatel021/sheet-viewer/compare/v0.1.1...HEAD
+[0.1.1]: https://github.com/parthpatel021/sheet-viewer/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/parthpatel021/sheet-viewer/releases/tag/v0.1.0
