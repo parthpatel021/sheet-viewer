@@ -3,7 +3,7 @@
 View and edit Excel and CSV files as a spreadsheet grid inside VS Code.
 
 [![CI](https://github.com/parthpatel021/sheet-viewer/actions/workflows/ci.yml/badge.svg)](https://github.com/parthpatel021/sheet-viewer/actions/workflows/ci.yml)
-[![VS Marketplace](https://img.shields.io/visual-studio-marketplace/v/ParthPatel.sheet-viewer?label=VS%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=ParthPatel.sheet-viewer)
+[![VS Marketplace](https://vsmarketplacebadges.dev/version-short/ParthPatel.sheet-viewer.svg?label=VS%20Marketplace)](https://marketplace.visualstudio.com/items?itemName=ParthPatel.sheet-viewer)
 [![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
 [![Try it in Codespaces](https://img.shields.io/badge/Try%20it-Codespaces-blue?logo=github)](https://codespaces.new/parthpatel021/sheet-viewer)
 
