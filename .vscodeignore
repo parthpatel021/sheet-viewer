@@ -15,3 +15,11 @@ node_modules/xlsx/bin/**
 node_modules/xlsx/xlsx.mjs
 node_modules/xlsx/xlsxworker.js
 *.vsix
+.github/**
+.devcontainer/**
+samples/**
+docs/**
+assets/social-preview.png
+assets/demo.gif
+CONTRIBUTING.md
+scripts/**

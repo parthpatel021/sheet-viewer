@@ -1,0 +1,9 @@
+id,name,email,country,zip,note
+1,Alice,alice@example.com,US,56045,
+2,Bruno,bruno@example.com,FR,61027,
+3,Chloé,chloe@example.com,US,59399,"VIP, early adopter"
+4,Deepak,deepak@example.com,FR,39291,
+5,Eva,eva@example.com,IN,23562,
+6,Farid,farid@example.com,IN,10728,"VIP, early adopter"
+7,Grace,grace@example.com,US,39354,
+8,Hiro,hiro@example.com,US,64895,

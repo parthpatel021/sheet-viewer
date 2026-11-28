@@ -1,0 +1,55 @@
+name: Bug report
+description: Something does not work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Open a .xlsx file with ...
+        2. Edit cell ...
+        3. Save
+    validations:
+      required: true
+  - type: input
+    id: file
+    attributes:
+      label: File type
+      description: xlsx, xlsm, xls, xlsb, ods, csv or tsv. Attach a small sample file if you can (no private data).
+    validations:
+      required: true
+  - type: input
+    id: extension-version
+    attributes:
+      label: Sheet Viewer version
+      placeholder: "0.1.0"
+    validations:
+      required: true
+  - type: input
+    id: vscode-version
+    attributes:
+      label: VS Code version
+      description: Help > About
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: Operating system
+      placeholder: Ubuntu 24.04, Windows 11, macOS 15, ...
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Errors
+      description: "Lines mentioning sheet-viewer from Developer: Show Logs… > Extension Host, or from the console of Developer: Open Webview Developer Tools."
+      render: text

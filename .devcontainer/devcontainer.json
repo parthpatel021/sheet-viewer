@@ -1,0 +1,13 @@
+{
+	"name": "Sheet Viewer",
+	"image": "mcr.microsoft.com/devcontainers/typescript-node:20",
+	"postCreateCommand": "npm ci && npm run compile",
+	"customizations": {
+		"vscode": {
+			"extensions": ["ParthPatel.sheet-viewer", "dbaeumer.vscode-eslint"]
+		},
+		"codespaces": {
+			"openFiles": ["samples/sales.xlsx", "samples/customers.csv"]
+		}
+	}
+}

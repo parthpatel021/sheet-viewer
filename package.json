@@ -29,6 +29,12 @@
     "spreadsheet",
     "viewer"
   ],
+  "activationEvents": [
+    "onCustomEditor:sheetViewer.workbook",
+    "onCustomEditor:sheetViewer.csv",
+    "onCommand:sheetViewer.openAsSheet",
+    "onCommand:sheetViewer.openAsText"
+  ],
   "main": "./out/extension.js",
   "contributes": {
     "customEditors": [
