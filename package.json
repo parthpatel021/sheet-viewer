@@ -2,7 +2,7 @@
   "name": "sheet-viewer",
   "displayName": "Sheet Viewer",
   "description": "View and edit Excel (.xlsx, .xls, .ods) and CSV/TSV files as a spreadsheet grid inside VS Code.",
-  "version": "0.1.1",
+  "version": "0.2.0",
   "publisher": "ParthPatel",
   "license": "MIT",
   "repository": {

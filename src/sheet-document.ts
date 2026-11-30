@@ -21,6 +21,8 @@ export interface CellChange {
 	row: number;
 	col: number;
 	value: string;
+	// Set on undo/redo, so the view selects the cell that changed.
+	reveal?: boolean;
 }
 
 const EDITABLE_WORKBOOKS = [".xlsx", ".xlsm"];
@@ -35,6 +37,8 @@ export class SheetDocument implements vscode.CustomDocument {
 	private readonly pending = new Map<string, CellChange>();
 	private readonly original = new Map<string, string>();
 	private lastSave = 0;
+	// Row count of each sheet when loaded: rows added after it are dropped again once they are empty.
+	private loadedRowCounts: number[] = [];
 
 	private readonly onDidChangeCellEmitter = new vscode.EventEmitter<CellChange>();
 	readonly onDidChangeCell = this.onDidChangeCellEmitter.event;
@@ -102,6 +106,7 @@ export class SheetDocument implements vscode.CustomDocument {
 				const workbook = XLSX.read(bytes, { type: "array", cellDates: true, dense: true });
 				this.sheets = workbook.SheetNames.map(name => toSheetData(name, workbook.Sheets[name]));
 			}
+			this.loadedRowCounts = this.sheets.map(sheet => sheet.rows.length);
 		} catch (err) {
 			this.sheets = [];
 			const message = err instanceof Error ? err.message : String(err);
@@ -131,12 +136,12 @@ export class SheetDocument implements vscode.CustomDocument {
 		this.onDidEditEmitter.fire({
 			document: this,
 			label: "Edit Cell",
-			undo: () => this.applyChange({ ...change, value: previous }),
-			redo: () => this.applyChange(change),
+			undo: () => this.applyChange({ ...change, value: previous }, true),
+			redo: () => this.applyChange(change, true),
 		});
 	}
 
-	private applyChange(change: CellChange) {
+	private applyChange(change: CellChange, reveal = false) {
 		const { sheet, row, col, value } = change;
 		const data = this.sheets[sheet];
 		if (!data) {
@@ -157,12 +162,17 @@ export class SheetDocument implements vscode.CustomDocument {
 			}
 			cells[col] = value;
 		}
+		// Undoing the first value of a new row removes the row, so it is not saved as an empty line.
+		const loadedRows = this.loadedRowCounts[sheet] ?? 0;
+		while (data.rows.length > loadedRows && data.rows[data.rows.length - 1].every(v => v === "")) {
+			data.rows.pop();
+		}
 		if (this.original.get(key) === value) {
 			this.pending.delete(key);
 		} else {
-			this.pending.set(key, change);
+			this.pending.set(key, { sheet, row, col, value });
 		}
-		this.onDidChangeCellEmitter.fire(change);
+		this.onDidChangeCellEmitter.fire(reveal ? { ...change, reveal } : change);
 	}
 
 	async save(): Promise<void> {

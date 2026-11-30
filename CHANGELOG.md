@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-11-30
+
+### Added
+
+- `Enter` on the last row adds an empty row, dropped again if you move away without filling it.
+- Arrow keys past the top or left edge select the whole column or row.
+
+### Fixed
+
+- `Ctrl+Z` / `Ctrl+Y` undo and redo cell edits from the grid, and select the cell that changed. While a cell is
+  being edited they undo the typing, and `Ctrl+S` keeps the value being typed.
+
 ## [0.1.1] - 2026-11-28
 
 ### Added
@@ -40,6 +52,7 @@ First release.
 - Excel files are saved by changing only the edited cells, keeping formatting, charts and macros.
 - Automatic reload when the file changes on disk.
 
-[Unreleased]: https://github.com/parthpatel021/sheet-viewer/compare/v0.1.1...HEAD
+[Unreleased]: https://github.com/parthpatel021/sheet-viewer/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/parthpatel021/sheet-viewer/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/parthpatel021/sheet-viewer/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/parthpatel021/sheet-viewer/releases/tag/v0.1.0

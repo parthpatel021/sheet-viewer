@@ -11,6 +11,7 @@ type WebviewMessage =
 	| { type: "ready" }
 	| { type: "copy"; text: string }
 	| { type: "edit"; sheet: number; row: number; col: number; value: string }
+	| { type: "undo" | "redo" }
 	| { type: "openAsText" };
 
 export class SheetEditorProvider implements vscode.CustomEditorProvider<SheetDocument> {
@@ -113,6 +114,11 @@ export class SheetEditorProvider implements vscode.CustomEditorProvider<SheetDoc
 						break;
 					case "edit":
 						document.edit(message);
+						break;
+					case "undo":
+					case "redo":
+						// Runs VS Code's own undo/redo, which owns the edit stack and the dirty state of the file.
+						vscode.commands.executeCommand(message.type);
 						break;
 					case "openAsText":
 						vscode.commands.executeCommand("sheetViewer.openAsText", document.uri);

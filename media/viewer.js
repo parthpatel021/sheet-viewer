@@ -53,6 +53,15 @@
 	let editing = null;
 	/** @type {CellTarget | null} */
 	let barTarget = null;
+	/**
+	 * Empty row added at the end by Enter on the last row. It only exists here until one of its cells gets a
+	 * value, and is dropped when the selection leaves it. `row` is an index in sheet.rows.
+	 * @type {{sheet: number, row: number} | null}
+	 */
+	let draft = null;
+	/** Row count of each sheet when loaded: rows added after it are dropped again once they are empty. */
+	/** @type {number[]} */
+	let loadedRowCounts = [];
 
 	search.value = state.filter;
 	headerToggle.checked = state.header;
@@ -294,6 +303,9 @@
 		if (index === state.sheetIndex) {
 			return;
 		}
+		commitEdit();
+		commitBar();
+		discardDraft();
 		state.sheetIndex = index;
 		state.selection = null;
 		grid.scrollTop = 0;
@@ -370,6 +382,10 @@
 			return;
 		}
 		row = Math.max(0, Math.min(state.visibleRows.length - 1, row));
+		if (draft && (mode === "col" || state.visibleRows[row] !== draft.row)) {
+			discardDraft();
+			row = Math.min(state.visibleRows.length - 1, row);
+		}
 		col = Math.max(0, Math.min(sheet.colCount - 1, col));
 		state.selection = { mode, row, col };
 		scrollIntoView(mode === "col" ? null : row, mode === "row" ? null : col);
@@ -462,6 +478,43 @@
 		return { sheet: state.sheetIndex, row: state.visibleRows[sel.row], col: sel.col };
 	}
 
+	/** Add an empty row after the last one and select its cell in the same column. */
+	function addDraftRow() {
+		const sheet = currentSheet();
+		const sel = state.selection;
+		if (!state.editable || draft || !sheet || !sel) {
+			return;
+		}
+		draft = { sheet: state.sheetIndex, row: sheet.rows.length };
+		sheet.rows.push([]);
+		state.visibleRows.push(draft.row);
+		updateStatus();
+		select(state.visibleRows.length - 1, sel.col);
+	}
+
+	/** Remove the draft row, unless a value was entered in it meanwhile. */
+	function discardDraft() {
+		if (!draft) {
+			return;
+		}
+		const { sheet: sheetIndex, row } = draft;
+		draft = null;
+		const sheet = state.sheets[sheetIndex];
+		if (!sheet || sheet.rows.length !== row + 1 || sheet.rows[row].some(v => v !== "")) {
+			return;
+		}
+		sheet.rows.pop();
+		if (sheetIndex === state.sheetIndex) {
+			state.visibleRows = state.visibleRows.filter(r => r !== row);
+			const sel = state.selection;
+			if (sel && sel.row >= state.visibleRows.length) {
+				state.selection = state.visibleRows.length ? { ...sel, row: state.visibleRows.length - 1 } : null;
+			}
+			renderBody();
+			updateStatus();
+		}
+	}
+
 	/**
 	 * Store a value locally. Edits made here are also sent to the extension, which owns undo/redo and saving.
 	 * @param {CellTarget} target
@@ -472,6 +525,7 @@
 		if (!sheet) {
 			return;
 		}
+		const rowCount = sheet.rows.length;
 		while (sheet.rows.length <= target.row) {
 			sheet.rows.push([]);
 		}
@@ -482,8 +536,34 @@
 			}
 			cells[target.col] = value;
 		}
+		if (draft && draft.sheet === target.sheet && draft.row === target.row && value !== "") {
+			// The draft row became a real row.
+			draft = null;
+		}
+		// Undoing the first value of a new row removes the row again.
+		const loadedRows = loadedRowCounts[target.sheet] ?? 0;
+		while (
+			sheet.rows.length > loadedRows &&
+			!(draft && draft.sheet === target.sheet && draft.row === sheet.rows.length - 1) &&
+			sheet.rows[sheet.rows.length - 1].every(v => v === "")
+		) {
+			sheet.rows.pop();
+		}
 		if (target.sheet !== state.sheetIndex) {
 			return;
+		}
+		if (sheet.rows.length !== rowCount) {
+			// Rows added (redo) or removed (undo) at the end of the sheet.
+			state.visibleRows = state.visibleRows.filter(r => r < sheet.rows.length);
+			const start = Math.max(rowCount, state.header ? 1 : 0);
+			for (let r = start; r < sheet.rows.length; r++) {
+				state.visibleRows.push(r);
+			}
+			const sel = state.selection;
+			if (sel && sel.row >= state.visibleRows.length) {
+				state.selection = state.visibleRows.length ? { ...sel, row: state.visibleRows.length - 1 } : null;
+			}
+			updateStatus();
 		}
 		if (state.header && target.row === 0) {
 			renderTable();
@@ -531,10 +611,14 @@
 		editor.style.left = `${table.offsetLeft + td.offsetLeft}px`;
 		editor.style.width = `${Math.max(td.offsetWidth, 120)}px`;
 		editor.style.height = `${td.offsetHeight}px`;
-		editor.value = initial ?? currentSheet().rows[target.row]?.[target.col] ?? "";
+		editor.value = initial === undefined ? currentSheet().rows[target.row]?.[target.col] ?? "" : "";
 		editor.hidden = false;
 		editor.focus();
 		editor.setSelectionRange(editor.value.length, editor.value.length);
+		if (initial !== undefined) {
+			// Typed like the following keys, so Ctrl+Z in the editor can undo it.
+			document.execCommand("insertText", false, initial);
+		}
 	}
 
 	function commitEdit() {
@@ -565,14 +649,16 @@
 	}
 
 	editor.addEventListener("keydown", event => {
-		// Keep the grid shortcuts (arrows, Delete, ...) out of the editor.
-		event.stopPropagation();
 		if (event.key === "Enter" || event.key === "Tab") {
 			event.preventDefault();
 			commitEdit();
 			grid.focus();
 			if (event.key === "Enter") {
-				moveSelection(event.shiftKey ? -1 : 1, 0);
+				if (!event.shiftKey && isLastRowSelected()) {
+					addDraftRow();
+				} else {
+					moveSelection(event.shiftKey ? -1 : 1, 0);
+				}
 			} else {
 				moveSelection(0, event.shiftKey ? -1 : 1);
 			}
@@ -582,6 +668,53 @@
 		}
 	});
 	editor.addEventListener("blur", () => commitEdit());
+
+	function isLastRowSelected() {
+		const sel = state.selection;
+		return !!sel && sel.mode === "cell" && sel.row === state.visibleRows.length - 1;
+	}
+
+	// Undo/redo of cell edits. Handled here rather than left to VS Code's forwarding of the key, so it does not
+	// depend on which element has the focus.
+	window.addEventListener(
+		"keydown",
+		event => {
+			const ctrl = event.ctrlKey || event.metaKey;
+			if (!ctrl || event.altKey) {
+				return;
+			}
+			const key = event.key.toLowerCase();
+			const target = /** @type {HTMLElement} */ (event.target);
+			const typing = target instanceof HTMLInputElement && target.type !== "checkbox" && !target.readOnly;
+			if (key === "s") {
+				// Save what is being typed before VS Code saves the file.
+				if (editing) {
+					commitEdit();
+					grid.focus();
+				}
+				if (barTarget) {
+					commitBar();
+					barTarget = selectedCell();
+				}
+				return;
+			}
+			const undo = key === "z" && !event.shiftKey;
+			const redo = key === "y" || (key === "z" && event.shiftKey);
+			if (!undo && !redo) {
+				return;
+			}
+			// Keep the key away from VS Code, which would block it and undo the last cell edit instead.
+			event.stopPropagation();
+			if (typing) {
+				// Undo the text being typed in the input.
+				return;
+			}
+			event.preventDefault();
+			discardDraft();
+			vscode.postMessage({ type: undo ? "undo" : "redo" });
+		},
+		true
+	);
 	editor.addEventListener("mousedown", event => event.stopPropagation());
 
 	// The top bar works as a formula bar: edit the selected cell there and press Enter.
@@ -620,7 +753,7 @@
 
 	grid.addEventListener("keydown", event => {
 		const sheet = currentSheet();
-		if (!sheet) {
+		if (!sheet || event.target === editor) {
 			return;
 		}
 		const sel = state.selection || { mode: "cell", row: 0, col: 0 };
@@ -654,6 +787,19 @@
 				return;
 			}
 		}
+		if (event.key === "Enter" && !event.shiftKey && isLastRowSelected() && state.editable) {
+			event.preventDefault();
+			addDraftRow();
+			return;
+		}
+		if (state.selection && event.key.startsWith("Arrow")) {
+			const arrow = arrowToRowOrColumn(sel, event.key, ctrl);
+			if (arrow) {
+				event.preventDefault();
+				select(...arrow);
+				return;
+			}
+		}
 		/** @type {[number, number] | null} */
 		let next = null;
 		switch (event.key) {
@@ -678,10 +824,45 @@
 		select(next[0], next[1], mode);
 	});
 
+	/**
+	 * Arrow moves that go between a cell and a whole row or column: past the top edge selects the column, past
+	 * the left edge the row, and moving back in from there selects the first cell again.
+	 * @param {{mode: "cell" | "row" | "col", row: number, col: number}} sel
+	 * @param {string} key
+	 * @param {boolean} ctrl
+	 * @returns {[number, number, "cell" | "row" | "col"] | null}
+	 */
+	function arrowToRowOrColumn(sel, key, ctrl) {
+		if (sel.mode === "cell") {
+			if (key === "ArrowUp" && sel.row === 0) {
+				return [sel.row, sel.col, "col"];
+			}
+			if (key === "ArrowLeft" && sel.col === 0) {
+				return [sel.row, sel.col, "row"];
+			}
+		} else if (sel.mode === "col") {
+			if (key === "ArrowUp") {
+				return [sel.row, sel.col, "col"];
+			}
+			if (key === "ArrowDown") {
+				return [ctrl ? Infinity : 0, sel.col, "cell"];
+			}
+		} else if (sel.mode === "row") {
+			if (key === "ArrowLeft") {
+				return [sel.row, sel.col, "row"];
+			}
+			if (key === "ArrowRight") {
+				return [sel.row, ctrl ? Infinity : 0, "cell"];
+			}
+		}
+		return null;
+	}
+
 	let filterTimer = 0;
 	search.addEventListener("input", () => {
 		clearTimeout(filterTimer);
 		filterTimer = setTimeout(() => {
+			discardDraft();
 			state.filter = search.value;
 			state.selection = null;
 			grid.scrollTop = 0;
@@ -692,6 +873,7 @@
 	});
 
 	headerToggle.addEventListener("change", () => {
+		discardDraft();
 		state.header = headerToggle.checked;
 		state.selection = null;
 		renderTable();
@@ -699,14 +881,35 @@
 		persist();
 	});
 
+	/**
+	 * Select the cell changed by an undo/redo, switching sheet if needed.
+	 * @param {number} sheetIndex
+	 * @param {number} row index in sheet.rows
+	 * @param {number} col
+	 */
+	function revealCell(sheetIndex, row, col) {
+		if (editing || document.activeElement === cellValue) {
+			return;
+		}
+		selectSheet(sheetIndex);
+		const position = state.visibleRows.indexOf(row);
+		if (position >= 0) {
+			select(position, col);
+		}
+	}
+
 	window.addEventListener("message", event => {
 		const message = event.data;
 		if (message.type === "cell") {
 			// Undo/redo, or an edit made in another view of the same file.
 			applyCell({ sheet: message.sheet, row: message.row, col: message.col }, message.value);
+			if (message.reveal) {
+				revealCell(message.sheet, message.row, message.col);
+			}
 			return;
 		}
 		editing = null;
+		draft = null;
 		barTarget = null;
 		editor.hidden = true;
 		if (message.type === "error") {
@@ -727,6 +930,7 @@
 		grid.querySelector(".error")?.remove();
 		const previousName = currentSheet()?.name;
 		state.sheets = message.sheets;
+		loadedRowCounts = state.sheets.map(sheet => sheet.rows.length);
 		state.editable = !!message.editable;
 		openText.hidden = !message.isCsv;
 		// Keep the same sheet across reloads when it still exists.
