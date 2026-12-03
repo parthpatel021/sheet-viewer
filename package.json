@@ -111,7 +111,7 @@
       "commandPalette": [
         {
           "command": "sheetViewer.openAsSheet",
-          "when": "resourceExtname =~ /^\\.(csv|tsv)$/i"
+          "when": "resourceExtname =~ /^\\.(csv|tsv)$/i && activeCustomEditorId != sheetViewer.csv"
         },
         {
           "command": "sheetViewer.openAsText",

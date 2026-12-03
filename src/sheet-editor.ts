@@ -6,6 +6,8 @@ export const WORKBOOK_VIEW_TYPE = "sheetViewer.workbook";
 export const CSV_VIEW_TYPE = "sheetViewer.csv";
 
 const RELOAD_DELAY_MS = 300;
+const RELOAD_CHOICE = "Reload (discard my edits)";
+const KEEP_CHOICE = "Keep mine";
 
 type WebviewMessage =
 	| { type: "ready" }
@@ -38,15 +40,47 @@ export class SheetEditorProvider implements vscode.CustomEditorProvider<SheetDoc
 	): Promise<SheetDocument> {
 		const document = await SheetDocument.create(uri, openContext.backupId);
 		document.onDidEdit(event => this.onDidChangeEmitter.fire(event));
+		const staleBackup = document.staleBackup;
+		if (staleBackup) {
+			document.staleBackup = undefined;
+			vscode.window
+				.showWarningMessage(
+					`${document.fileName} changed on disk since your unsaved edits were backed up. ` +
+						"Restoring them may put values in the wrong cells.",
+					"Restore Anyway",
+					"Discard"
+				)
+				.then(choice => {
+					if (choice === "Restore Anyway") {
+						// As regular edits, so they can be undone and VS Code marks the file as modified.
+						staleBackup.forEach(change => document.edit(change, false));
+					}
+				});
+		}
 		return document;
 	}
 
-	saveCustomDocument(document: SheetDocument): Thenable<void> {
-		return document.save();
+	async saveCustomDocument(document: SheetDocument): Promise<void> {
+		if (await document.changedOnDisk()) {
+			const choice = await vscode.window.showWarningMessage(
+				`${document.fileName} has changed on disk since it was opened here. Overwrite it with your version?`,
+				{ modal: true },
+				"Overwrite"
+			);
+			if (choice !== "Overwrite") {
+				throw new Error(`Save cancelled: ${document.fileName} changed on disk.`);
+			}
+		}
+		await document.save();
 	}
 
-	saveCustomDocumentAs(document: SheetDocument, destination: vscode.Uri): Thenable<void> {
-		return document.saveAs(destination);
+	async saveCustomDocumentAs(document: SheetDocument, destination: vscode.Uri): Promise<void> {
+		await document.saveAs(destination);
+		if (document.kind !== "csv" && /\.(csv|tsv)$/i.test(destination.path) && document.sheets.length > 1) {
+			vscode.window.showInformationMessage(
+				`Only the first sheet, "${document.sheets[0].name}", was saved to ${path.posix.basename(destination.path)}.`
+			);
+		}
 	}
 
 	revertCustomDocument(document: SheetDocument): Thenable<void> {
@@ -81,21 +115,70 @@ export class SheetEditorProvider implements vscode.CustomEditorProvider<SheetDoc
 
 		const disposables: vscode.Disposable[] = [];
 		document.onDidReload(sendAll, null, disposables);
-		document.onDidChangeCell(change => panel.webview.postMessage({ type: "cell", ...change }), null, disposables);
+		document.onDidChangeBaseline(rowCounts => panel.webview.postMessage({ type: "saved", rowCounts }), null, disposables);
+		document.onDidChangeCell(change => panel.webview.postMessage({ ...change, type: "cell" }), null, disposables);
 
-		// Reload when the file changes on disk (e.g. saved from Excel), unless it has unsaved edits here.
+		// Discard the unsaved edits through VS Code's revert, so its undo stack and dirty state are reset too.
+		// It acts on the active editor, so show this one first; fall back to reloading the document only.
+		const discardEdits = async () => {
+			if (!panel.active) {
+				const activated = new Promise<void>(resolve => {
+					const listener = panel.onDidChangeViewState(() => panel.active && done());
+					const timer = setTimeout(() => done(), 1000);
+					const done = () => {
+						listener.dispose();
+						clearTimeout(timer);
+						resolve();
+					};
+				});
+				panel.reveal(panel.viewColumn, false);
+				await activated;
+			}
+			if (panel.active) {
+				await vscode.commands.executeCommand("workbench.action.files.revert");
+			} else {
+				await document.revert();
+			}
+		};
+
+		// Reload when the file changes on disk (e.g. saved from Excel). With unsaved edits here, ask first.
 		let reloadTimer: NodeJS.Timeout | undefined;
-		const scheduleReload = () => {
-			if (document.justSaved) {
+		let asking = false;
+		const checkDisk = async () => {
+			// Our own saves leave the file as we wrote it, so they are not reloaded however late the event comes.
+			if (!(await document.changedOnDisk())) {
 				return;
 			}
-			clearTimeout(reloadTimer);
-			reloadTimer = setTimeout(() => {
-				if (!document.isDirty && !document.justSaved) {
-					document.reload();
-				}
-			}, RELOAD_DELAY_MS);
+			if (!document.isDirty) {
+				await document.reload();
+				return;
+			}
+			if (asking || document.externalChangeIgnored) {
+				return;
+			}
+			asking = true;
+			const choice = await vscode.window.showWarningMessage(
+				`${document.fileName} changed on disk, but has unsaved edits here.`,
+				RELOAD_CHOICE,
+				KEEP_CHOICE
+			);
+			asking = false;
+			if (choice === RELOAD_CHOICE) {
+				await discardEdits();
+			} else {
+				document.externalChangeIgnored = true;
+			}
 		};
+		const scheduleReload = () => {
+			clearTimeout(reloadTimer);
+			reloadTimer = setTimeout(checkDisk, RELOAD_DELAY_MS);
+		};
+		// Edits kept over an external change: once they are all undone, show the file as it is on disk.
+		document.onDidChangeCell(
+			() => document.externalChangeIgnored && !document.isDirty && scheduleReload(),
+			null,
+			disposables
+		);
 		const watcher = vscode.workspace.createFileSystemWatcher(
 			new vscode.RelativePattern(vscode.Uri.joinPath(document.uri, ".."), path.posix.basename(document.uri.path))
 		);

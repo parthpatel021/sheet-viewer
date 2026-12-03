@@ -2,7 +2,7 @@ import * as vscode from "vscode";
 import * as path from "path";
 import * as XLSX from "xlsx";
 import { CsvFormat, detectDelimiter, parseCsv, serializeCsv } from "./csv";
-import { CellEdit, patchWorkbook } from "./xlsx-patch";
+import { CellEdit, isNumberText, patchWorkbook } from "./xlsx-patch";
 
 export interface SheetData {
 	name: string;
@@ -23,6 +23,8 @@ export interface CellChange {
 	value: string;
 	// Set on undo/redo, so the view selects the cell that changed.
 	reveal?: boolean;
+	// Set on the change event of an edit typed in the view, which already shows it.
+	echo?: boolean;
 }
 
 const EDITABLE_WORKBOOKS = [".xlsx", ".xlsm"];
@@ -32,18 +34,30 @@ export class SheetDocument implements vscode.CustomDocument {
 	sheets: SheetData[] = [];
 	loadError: string | undefined;
 	private csvFormat: CsvFormat | undefined;
+	private csvEncoding: TextEncodingName = "utf-8";
 
 	// Cells changed since the last load/save: key -> change, plus the value they had then.
 	private readonly pending = new Map<string, CellChange>();
 	private readonly original = new Map<string, string>();
-	private lastSave = 0;
+	// mtime/size of the file as we last read or wrote it, to tell our own saves from changes made by other programs.
+	private diskStamp: DiskStamp | undefined;
+	private saving: Promise<unknown> | undefined;
+	// The file changed on disk while there were unsaved edits and the user kept them: reload once they are gone.
+	externalChangeIgnored = false;
+	// Hot-exit backup made against another version of the file: not applied, the editor asks what to do with it.
+	staleBackup: CellChange[] | undefined;
 	// Row count of each sheet when loaded: rows added after it are dropped again once they are empty.
 	private loadedRowCounts: number[] = [];
+	// Bumped on every load, so undo/redo entries from before a reload become no-ops.
+	private generation = 0;
 
 	private readonly onDidChangeCellEmitter = new vscode.EventEmitter<CellChange>();
 	readonly onDidChangeCell = this.onDidChangeCellEmitter.event;
 	private readonly onDidReloadEmitter = new vscode.EventEmitter<void>();
 	readonly onDidReload = this.onDidReloadEmitter.event;
+	// Rows per sheet now on disk, after a load or a save.
+	private readonly onDidChangeBaselineEmitter = new vscode.EventEmitter<number[]>();
+	readonly onDidChangeBaseline = this.onDidChangeBaselineEmitter.event;
 	private readonly onDidEditEmitter = new vscode.EventEmitter<vscode.CustomDocumentEditEvent<SheetDocument>>();
 	readonly onDidEdit = this.onDidEditEmitter.event;
 
@@ -54,8 +68,16 @@ export class SheetDocument implements vscode.CustomDocument {
 			try {
 				const backup = JSON.parse(
 					new TextDecoder().decode(await vscode.workspace.fs.readFile(vscode.Uri.parse(backupId)))
-				) as CellChange[];
-				backup.forEach(change => document.applyChange(change));
+				) as Backup | CellChange[];
+				// Older backups are a bare list of changes, without the file stamp.
+				const { changes, stamp } = Array.isArray(backup) ? { changes: backup, stamp: undefined } : backup;
+				const current = document.diskStamp;
+				if (stamp && current && (stamp.mtime !== current.mtime || stamp.size !== current.size)) {
+					// Cells are addressed by position: on a changed file they could land in the wrong place.
+					document.staleBackup = changes;
+				} else {
+					changes.forEach(change => document.applyChange(change));
+				}
 			} catch {
 				// A broken backup only loses the unsaved edits; the file itself is loaded.
 			}
@@ -73,16 +95,20 @@ export class SheetDocument implements vscode.CustomDocument {
 	}
 
 	get editable(): boolean {
-		return this.kind !== "readonly" && !this.loadError;
+		// git:, diff and similar read-only file systems: undefined means unknown, assume writable.
+		const writable = vscode.workspace.fs.isWritableFileSystem(this.uri.scheme) !== false;
+		return this.kind !== "readonly" && !this.loadError && writable;
 	}
 
 	get isDirty(): boolean {
 		return this.pending.size > 0;
 	}
 
-	/** True right after we wrote the file ourselves, so the file watcher does not reload our own save. */
-	get justSaved(): boolean {
-		return Date.now() - this.lastSave < 1500;
+	/** True when the file on disk is no longer the one we last read or wrote (waits for a save in progress). */
+	async changedOnDisk(): Promise<boolean> {
+		await this.saving?.catch(() => undefined);
+		const stamp = await statFile(this.uri);
+		return !!stamp && !!this.diskStamp && (stamp.mtime !== this.diskStamp.mtime || stamp.size !== this.diskStamp.size);
 	}
 
 	private get ext(): string {
@@ -90,58 +116,95 @@ export class SheetDocument implements vscode.CustomDocument {
 	}
 
 	private async load() {
-		this.pending.clear();
-		this.original.clear();
-		this.loadError = undefined;
+		// Read and parse first, then swap everything in one go: edits typed during the read must not end up
+		// pending against content that is no longer shown.
+		let sheets: SheetData[] = [];
+		let loadError: string | undefined;
+		let csv: { format: CsvFormat; encoding: TextEncodingName } | undefined;
+		// Stat before reading: if the file changes in between, the next check sees a newer stamp and reloads again.
+		const diskStamp = await statFile(this.uri);
 		try {
 			const bytes = await vscode.workspace.fs.readFile(this.uri);
 			if (this.kind === "csv") {
-				const text = new TextDecoder("utf-8").decode(bytes);
-				const delimiter = this.ext === ".tsv" ? "\t" : detectDelimiter(text.replace(/^﻿/, ""));
+				const { text, encoding } = decodeText(bytes);
+				const delimiter = this.ext === ".tsv" ? "\t" : detectDelimiter(text.replace(/^\uFEFF/, ""));
 				const { rows, format } = parseCsv(text, delimiter);
-				this.csvFormat = format;
+				csv = { format, encoding };
 				const colCount = rows.reduce((max, row) => Math.max(max, row.length), 0);
-				this.sheets = [{ name: this.fileName, rows, colCount, rowOffset: 0, colOffset: 0 }];
+				sheets = [{ name: this.fileName, rows, colCount, rowOffset: 0, colOffset: 0 }];
 			} else {
+				// SheetJS reads anything (e.g. text) as a workbook, but only a real .xlsx/.xlsm (a ZIP) can be patched.
+				if (this.kind === "xlsx" && !bytes.length) {
+					throw new Error("the file is empty (0 bytes), so it is not an Excel workbook.");
+				}
+				if (this.kind === "xlsx" && !(bytes[0] === 0x50 && bytes[1] === 0x4b && bytes[2] === 3 && bytes[3] === 4)) {
+					throw new Error(`it is not a valid ${this.ext} workbook (expected a ZIP archive).`);
+				}
 				const workbook = XLSX.read(bytes, { type: "array", cellDates: true, dense: true });
-				this.sheets = workbook.SheetNames.map(name => toSheetData(name, workbook.Sheets[name]));
+				sheets = workbook.SheetNames.map(name => toSheetData(name, workbook.Sheets[name]));
 			}
-			this.loadedRowCounts = this.sheets.map(sheet => sheet.rows.length);
 		} catch (err) {
-			this.sheets = [];
 			const message = err instanceof Error ? err.message : String(err);
-			this.loadError = `Could not read ${this.fileName}: ${message}`;
+			loadError = `Could not read ${this.fileName}: ${message}`;
 		}
+		this.generation++;
+		this.pending.clear();
+		this.original.clear();
+		this.sheets = sheets;
+		this.loadError = loadError;
+		this.diskStamp = diskStamp;
+		this.externalChangeIgnored = false;
+		if (csv) {
+			this.csvFormat = csv.format;
+			this.csvEncoding = csv.encoding;
+		}
+		this.loadedRowCounts = sheets.map(sheet => sheet.rows.length);
 	}
 
 	async reload() {
 		await this.load();
 		this.onDidReloadEmitter.fire();
+		this.onDidChangeBaselineEmitter.fire([...this.loadedRowCounts]);
 	}
 
 	getCell(sheet: number, row: number, col: number): string {
 		return this.sheets[sheet]?.rows[row]?.[col] ?? "";
 	}
 
-	/** Edit coming from the webview: apply it and register it with VS Code's undo stack. */
-	edit(change: CellChange) {
-		if (!this.editable || !this.sheets[change.sheet]) {
+	/**
+	 * Edit coming from the webview: apply it and register it with VS Code's undo stack. `fromView`: the view
+	 * already shows the value, so its change event is marked as an echo.
+	 */
+	edit({ sheet, row, col, value }: CellChange, fromView = true) {
+		// Only the cell fields: the webview message also has a `type`, which must not leak into change events.
+		const change: CellChange = { sheet, row, col, value };
+		if (!this.editable || !this.sheets[sheet]) {
 			return;
 		}
-		const previous = this.getCell(change.sheet, change.row, change.col);
-		if (previous === change.value) {
+		const previous = this.getCell(sheet, row, col);
+		if (previous === value) {
 			return;
 		}
-		this.applyChange(change);
+		this.applyChange(change, { echo: fromView });
+		// After a reload the cells hold other content: undoing an edit made before it must not write stale values.
+		const generation = this.generation;
 		this.onDidEditEmitter.fire({
 			document: this,
 			label: "Edit Cell",
-			undo: () => this.applyChange({ ...change, value: previous }, true),
-			redo: () => this.applyChange(change, true),
+			undo: () => {
+				if (generation === this.generation) {
+					this.applyChange({ ...change, value: previous }, { reveal: true });
+				}
+			},
+			redo: () => {
+				if (generation === this.generation) {
+					this.applyChange(change, { reveal: true });
+				}
+			},
 		});
 	}
 
-	private applyChange(change: CellChange, reveal = false) {
+	private applyChange(change: CellChange, event: { reveal?: boolean; echo?: boolean } = {}) {
 		const { sheet, row, col, value } = change;
 		const data = this.sheets[sheet];
 		if (!data) {
@@ -172,28 +235,110 @@ export class SheetDocument implements vscode.CustomDocument {
 		} else {
 			this.pending.set(key, { sheet, row, col, value });
 		}
-		this.onDidChangeCellEmitter.fire(reveal ? { ...change, reveal } : change);
+		this.onDidChangeCellEmitter.fire({ sheet, row, col, value, ...event });
 	}
 
 	async save(): Promise<void> {
 		await this.saveAs(this.uri);
-		this.pending.clear();
-		this.original.clear();
 	}
 
 	async saveAs(target: vscode.Uri): Promise<void> {
-		let bytes: Uint8Array;
-		if (this.kind === "csv") {
-			bytes = new TextEncoder().encode(serializeCsv(this.sheets[0]?.rows ?? [], this.csvFormat!));
-		} else if (this.kind === "xlsx") {
-			const source = await vscode.workspace.fs.readFile(this.uri);
-			bytes = this.pending.size ? patchWorkbook(source, this.workbookEdits()) : source;
-		} else {
-			throw new Error(`${this.fileName} is read-only in Sheet Viewer.`);
+		const toSelf = target.toString() === this.uri.toString();
+		const write = (async () => {
+			const { bytes, saved, rowCounts } = await this.serialize(target);
+			await vscode.workspace.fs.writeFile(target, bytes);
+			if (toSelf) {
+				this.diskStamp = await statFile(this.uri);
+				this.externalChangeIgnored = false;
+				this.markSaved(saved);
+				// Rows written are now in the file: clearing them must not drop them as if they were new.
+				this.loadedRowCounts = rowCounts;
+				this.onDidChangeBaselineEmitter.fire([...rowCounts]);
+			}
+		})();
+		if (toSelf) {
+			this.saving = write;
 		}
-		this.lastSave = Date.now();
-		await vscode.workspace.fs.writeFile(target, bytes);
-		this.lastSave = Date.now();
+		await write;
+	}
+
+	/**
+	 * Content to write, plus the pending changes and row counts it contains (taken in the same tick, so edits made
+	 * while it is written stay pending).
+	 */
+	private async serialize(
+		target: vscode.Uri
+	): Promise<{ bytes: Uint8Array; saved: Map<string, CellChange>; rowCounts: number[] }> {
+		const snapshot = () => ({ saved: new Map(this.pending), rowCounts: this.sheets.map(sheet => sheet.rows.length) });
+		if (this.loadError) {
+			throw new Error(this.loadError);
+		}
+		const targetExt = path.posix.extname(target.path).toLowerCase();
+		if (targetExt === this.ext) {
+			if (this.kind === "csv") {
+				const bytes = encodeText(serializeCsv(this.sheets[0]?.rows ?? [], this.csvFormat!), this.csvEncoding);
+				return { bytes, ...snapshot() };
+			}
+			if (this.kind === "xlsx") {
+				const source = await vscode.workspace.fs.readFile(this.uri);
+				const bytes = this.pending.size ? patchWorkbook(source, this.workbookEdits()) : source;
+				return { bytes, ...snapshot() };
+			}
+			if (target.toString() === this.uri.toString()) {
+				throw new Error(`${this.fileName} is read-only in Sheet Viewer.`);
+			}
+			// A read-only format cannot be edited, so a copy in the same format is the file itself.
+			return { bytes: await vscode.workspace.fs.readFile(this.uri), ...snapshot() };
+		}
+		// Save As to another format: convert.
+		if (targetExt === ".csv" || targetExt === ".tsv") {
+			const delimiter = targetExt === ".tsv" ? "\t" : ",";
+			// A workbook has several sheets, a CSV only one: the first sheet is written.
+			const format: CsvFormat = this.csvFormat
+				? { ...this.csvFormat, delimiter, quoted: new Set(), lines: undefined }
+				: { delimiter, eol: "\n", bom: false, trailingEol: true, quoted: new Set() };
+			const text = serializeCsv(this.sheets[0]?.rows ?? [], format);
+			const bytes = encodeText(text, this.kind === "csv" ? this.csvEncoding : "utf-8");
+			return { bytes, ...snapshot() };
+		}
+		if (targetExt === ".xlsx" || targetExt === ".xlsm") {
+			let workbook: XLSX.WorkBook;
+			let snap: ReturnType<typeof snapshot>;
+			if (this.kind === "csv") {
+				workbook = XLSX.utils.book_new();
+				const rows = (this.sheets[0]?.rows ?? []).map(row => row.map(csvValueToCell));
+				const name = path.posix.basename(this.uri.path, this.ext).slice(0, 31).replace(/[\\/?*[\]:]/g, "_");
+				XLSX.utils.book_append_sheet(workbook, XLSX.utils.aoa_to_sheet(rows), name || "Sheet1");
+				snap = snapshot();
+			} else {
+				const source = await vscode.workspace.fs.readFile(this.uri);
+				const bytes = this.kind === "xlsx" && this.pending.size ? patchWorkbook(source, this.workbookEdits()) : source;
+				snap = snapshot();
+				workbook = XLSX.read(bytes, { type: "array", cellStyles: true, bookVBA: true });
+			}
+			const bookType = targetExt === ".xlsm" ? "xlsm" : "xlsx";
+			const bytes = new Uint8Array(XLSX.write(workbook, { type: "array", bookType }) as ArrayBuffer);
+			return { bytes, ...snap };
+		}
+		const formats = [...new Set([this.ext, ".csv", ".tsv", ".xlsx", ".xlsm"])].join(", ");
+		throw new Error(
+			`Sheet Viewer cannot save ${this.fileName} as "${targetExt || path.posix.basename(target.path)}": ` +
+				`choose one of ${formats}.`
+		);
+	}
+
+	/** The file now holds the `saved` values: they become the baseline, cells edited since stay pending against it. */
+	private markSaved(saved: Map<string, CellChange>) {
+		for (const [key, change] of saved) {
+			const current = this.getCell(change.sheet, change.row, change.col);
+			if (current === change.value) {
+				this.pending.delete(key);
+				this.original.delete(key);
+			} else {
+				this.original.set(key, change.value);
+				this.pending.set(key, { ...change, value: current });
+			}
+		}
 	}
 
 	private workbookEdits(): CellEdit[] {
@@ -213,7 +358,8 @@ export class SheetDocument implements vscode.CustomDocument {
 	}
 
 	async backup(destination: vscode.Uri): Promise<vscode.CustomDocumentBackup> {
-		const content = JSON.stringify([...this.pending.values()]);
+		const backup: Backup = { stamp: this.diskStamp, changes: [...this.pending.values()] };
+		const content = JSON.stringify(backup);
 		await vscode.workspace.fs.writeFile(destination, new TextEncoder().encode(content));
 		return {
 			id: destination.toString(),
@@ -224,16 +370,17 @@ export class SheetDocument implements vscode.CustomDocument {
 	dispose() {
 		this.onDidChangeCellEmitter.dispose();
 		this.onDidReloadEmitter.dispose();
+		this.onDidChangeBaselineEmitter.dispose();
 		this.onDidEditEmitter.dispose();
 	}
 }
 
 function toSheetData(name: string, sheet: XLSX.WorkSheet): SheetData {
-	const ref = sheet["!ref"];
-	if (!ref) {
+	const range = usedRange(sheet);
+	if (!range) {
 		return { name, rows: [], colCount: 0, rowOffset: 0, colOffset: 0 };
 	}
-	const range = XLSX.utils.decode_range(ref);
+	sheet["!ref"] = XLSX.utils.encode_range(range);
 	const rows = XLSX.utils.sheet_to_json<string[]>(sheet, {
 		header: 1,
 		raw: false,
@@ -247,4 +394,138 @@ function toSheetData(name: string, sheet: XLSX.WorkSheet): SheetData {
 		rowOffset: range.s.r,
 		colOffset: range.s.c,
 	};
+}
+
+/** Text encodings a CSV is read and written back in. */
+export type TextEncodingName = "utf-8" | "utf-16le" | "utf-16be" | "windows-1252";
+
+/**
+ * Guess the encoding of a CSV: UTF-16 by its BOM (or by the zero bytes of mostly-ASCII text), else UTF-8 when the
+ * bytes are valid UTF-8, else windows-1252. The BOM is kept in the text, so the CSV parser can record it.
+ */
+function decodeText(bytes: Uint8Array): { text: string; encoding: TextEncodingName } {
+	const encoding = detectEncoding(bytes);
+	if (encoding === "utf-8") {
+		try {
+			return { text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes), encoding };
+		} catch {
+			return { text: new TextDecoder("windows-1252").decode(bytes), encoding: "windows-1252" };
+		}
+	}
+	return { text: new TextDecoder(encoding, { ignoreBOM: true }).decode(bytes), encoding };
+}
+
+function detectEncoding(bytes: Uint8Array): TextEncodingName {
+	if (bytes[0] === 0xff && bytes[1] === 0xfe) {
+		return "utf-16le";
+	}
+	if (bytes[0] === 0xfe && bytes[1] === 0xff) {
+		return "utf-16be";
+	}
+	// UTF-16 without BOM: ASCII characters leave a zero byte in every other position.
+	const length = Math.min(bytes.length, 1024) & ~1;
+	let evenZeros = 0;
+	let oddZeros = 0;
+	for (let i = 0; i < length; i += 2) {
+		evenZeros += bytes[i] === 0 ? 1 : 0;
+		oddZeros += bytes[i + 1] === 0 ? 1 : 0;
+	}
+	const pairs = length / 2;
+	if (pairs && oddZeros > pairs * 0.3 && evenZeros < pairs * 0.05) {
+		return "utf-16le";
+	}
+	if (pairs && evenZeros > pairs * 0.3 && oddZeros < pairs * 0.05) {
+		return "utf-16be";
+	}
+	return "utf-8";
+}
+
+let windows1252Bytes: Map<string, number> | undefined;
+
+/** Encode `text` back in the encoding it was read with. Throws rather than write a character windows-1252 lacks. */
+function encodeText(text: string, encoding: TextEncodingName): Uint8Array {
+	if (encoding === "utf-8") {
+		return new TextEncoder().encode(text);
+	}
+	if (encoding === "windows-1252") {
+		// The inverse of the decoder used on load, so every byte read comes back unchanged.
+		if (!windows1252Bytes) {
+			const decoder = new TextDecoder("windows-1252");
+			windows1252Bytes = new Map();
+			for (let byte = 0; byte < 256; byte++) {
+				windows1252Bytes.set(decoder.decode(new Uint8Array([byte])), byte);
+			}
+		}
+		const bytes = new Uint8Array(text.length);
+		for (let i = 0; i < text.length; i++) {
+			const byte = windows1252Bytes.get(text[i]);
+			if (byte === undefined) {
+				const char = String.fromCodePoint(text.codePointAt(i)!);
+				throw new Error(
+					`"${char}" cannot be saved: the file is encoded in Windows-1252 (Latin-1), which has no such character. ` +
+						"Remove it, or convert the file to UTF-8 first."
+				);
+			}
+			bytes[i] = byte;
+		}
+		return bytes;
+	}
+	const bytes = new Uint8Array(text.length * 2);
+	const view = new DataView(bytes.buffer);
+	for (let i = 0; i < text.length; i++) {
+		view.setUint16(i * 2, text.charCodeAt(i), encoding === "utf-16le");
+	}
+	return bytes;
+}
+
+/**
+ * Range of the sheet: its <dimension> grown to every cell it holds. SheetJS trusts <dimension>, so a stale one
+ * would hide cells (nodim would not, but it also drops the start of the range, e.g. a sheet starting at C5).
+ */
+function usedRange(sheet: XLSX.WorkSheet): XLSX.Range | undefined {
+	const ref = sheet["!ref"];
+	const range = ref ? XLSX.utils.decode_range(ref) : undefined;
+	const data = (sheet as { "!data"?: (XLSX.CellObject | undefined)[][] })["!data"] ?? [];
+	let bounds = range;
+	data.forEach((cells, r) =>
+		cells?.forEach((cell, c) => {
+			if (!cell) {
+				return;
+			}
+			if (!bounds) {
+				bounds = { s: { r, c }, e: { r, c } };
+			} else {
+				bounds.s.r = Math.min(bounds.s.r, r);
+				bounds.s.c = Math.min(bounds.s.c, c);
+				bounds.e.r = Math.max(bounds.e.r, r);
+				bounds.e.c = Math.max(bounds.e.c, c);
+			}
+		})
+	);
+	return bounds;
+}
+
+/** CSV fields are text: store plain numbers as numbers in a workbook, keep the rest (e.g. "007") as text. */
+function csvValueToCell(value: string): string | number {
+	return isNumberText(value) ? Number(value) : value;
+}
+
+interface DiskStamp {
+	mtime: number;
+	size: number;
+}
+
+/** Hot-exit backup: the unsaved changes and the version of the file they apply to. */
+interface Backup {
+	stamp: DiskStamp | undefined;
+	changes: CellChange[];
+}
+
+async function statFile(uri: vscode.Uri): Promise<DiskStamp | undefined> {
+	try {
+		const { mtime, size } = await vscode.workspace.fs.stat(uri);
+		return { mtime, size };
+	} catch {
+		return undefined;
+	}
 }
