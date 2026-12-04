@@ -8,20 +8,27 @@
 	const CHAR_WIDTH = 7.5;
 	const MIN_COL_WIDTH = 48;
 	const MAX_COL_WIDTH = 320;
+	const COL_OVERSCAN = 3;
+	/** Browsers cap the height of an element (about 33M px in Chromium, less elsewhere): scale the scroll range above this. */
+	const MAX_BODY_HEIGHT = 10000000;
+	const MAX_BAR_HEIGHT = 110;
 
 	const grid = /** @type {HTMLDivElement} */ (document.getElementById("grid"));
 	const table = /** @type {HTMLTableElement} */ (document.getElementById("table"));
 	const tabs = /** @type {HTMLDivElement} */ (document.getElementById("tabs"));
 	const status = /** @type {HTMLSpanElement} */ (document.getElementById("status"));
 	const cellRef = /** @type {HTMLSpanElement} */ (document.getElementById("cell-ref"));
-	const cellValue = /** @type {HTMLInputElement} */ (document.getElementById("cell-value"));
+	const cellValue = /** @type {HTMLTextAreaElement} */ (document.getElementById("cell-value"));
 	const search = /** @type {HTMLInputElement} */ (document.getElementById("search"));
 	const headerToggle = /** @type {HTMLInputElement} */ (document.getElementById("header-toggle"));
 	const openText = /** @type {HTMLButtonElement} */ (document.getElementById("open-text"));
 
 	// In-cell editor, positioned over the cell being edited. It lives inside the grid so it scrolls with it.
-	const editor = document.createElement("input");
+	const editor = document.createElement("textarea");
 	editor.className = "cell-editor";
+	editor.rows = 1;
+	editor.wrap = "off";
+	editor.spellcheck = false;
 	editor.hidden = true;
 	grid.appendChild(editor);
 
@@ -41,9 +48,23 @@
 		 * @type {{mode: "cell" | "row" | "col", row: number, col: number} | null}
 		 */
 		selection: null,
-		restoreScroll: saved.scrollTop || 0,
 		editable: false,
 	};
+	/**
+	 * Selection and scroll position of each sheet, by sheet name, so that switching sheets or reloading the file
+	 * does not lose them.
+	 * @typedef {{mode: "cell" | "row" | "col", row: number, col: number}} Selection
+	 * @type {Record<string, {selection: Selection | null, scrollTop: number, scrollLeft: number}>}
+	 */
+	const views = saved.views || {};
+	/** Rows edited since the filter last changed: they stay shown even when they stop matching, like in a spreadsheet. */
+	/** @type {Set<number>} */
+	let pinnedRows = new Set();
+	/** True after Escape in the grid: the next Tab leaves the grid instead of moving to the next cell. */
+	let tabLeaves = false;
+	/** Whether the user changed the text of the cell editor / of the top bar, so an untouched one never posts an edit. */
+	let editorDirty = false;
+	let barDirty = false;
 
 	/**
 	 * Cell being edited, in the in-cell editor or in the top bar. `row` is an index in sheet.rows.
@@ -66,16 +87,49 @@
 	search.value = state.filter;
 	headerToggle.checked = state.header;
 
-	/** @type {HTMLTableSectionElement} */
+	/** @type {HTMLTableSectionElement | undefined} */
 	let tbody;
+	/** @type {HTMLTableRowElement | undefined} */
+	let lettersRow;
+	/** Horizontal layout of the current sheet: left edge of each column, plus the total at the end. */
+	let colLefts = [0];
+	let rowNumWidth = 40;
+	/** Key of the window of rows and columns in the DOM, to skip rebuilding it when nothing changed. */
+	let windowKey = "";
+
+	function saveView() {
+		const sheet = currentSheet();
+		if (sheet) {
+			views[sheet.name] = { selection: state.selection, scrollTop: grid.scrollTop, scrollLeft: grid.scrollLeft };
+		}
+	}
 
 	function persist() {
+		saveView();
 		vscode.setState({
 			sheetIndex: state.sheetIndex,
 			filter: state.filter,
 			header: state.header,
-			scrollTop: grid.scrollTop,
+			views,
 		});
+	}
+
+	/** Restore the selection and scroll position remembered for the current sheet, where still valid. */
+	function restoreView() {
+		const sheet = currentSheet();
+		const view = sheet && views[sheet.name];
+		state.selection = null;
+		grid.scrollTop = 0;
+		grid.scrollLeft = 0;
+		if (!view) {
+			return;
+		}
+		const sel = view.selection;
+		if (sel && sel.row < state.visibleRows.length && sel.col < sheet.colCount) {
+			state.selection = { mode: sel.mode, row: sel.row, col: sel.col };
+		}
+		grid.scrollTop = view.scrollTop || 0;
+		grid.scrollLeft = view.scrollLeft || 0;
 	}
 
 	function currentSheet() {
@@ -94,17 +148,48 @@
 		return name;
 	}
 
+	function filterNeedle() {
+		return state.filter.trim().toLowerCase();
+	}
+
+	/**
+	 * @param {string[]} row
+	 * @param {string} needle
+	 */
+	function rowMatches(row, needle) {
+		return row.some(v => String(v).toLowerCase().includes(needle));
+	}
+
 	function computeVisibleRows() {
 		const sheet = currentSheet();
 		const start = state.header ? 1 : 0;
-		const needle = state.filter.trim().toLowerCase();
+		const needle = filterNeedle();
 		const result = [];
 		for (let i = start; i < sheet.rows.length; i++) {
-			if (!needle || sheet.rows[i].some(v => String(v).toLowerCase().includes(needle))) {
+			if (!needle || pinnedRows.has(i) || rowMatches(sheet.rows[i], needle)) {
 				result.push(i);
 			}
 		}
 		state.visibleRows = result;
+	}
+
+	/**
+	 * Position of a row in visibleRows (which is sorted), or where it would be inserted.
+	 * @param {number} rowIndex index in sheet.rows
+	 */
+	function lowerBound(rowIndex) {
+		const rows = state.visibleRows;
+		let lo = 0;
+		let hi = rows.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			if (rows[mid] < rowIndex) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		return lo;
 	}
 
 	function columnWidths() {
@@ -126,8 +211,14 @@
 	/** Rebuild the whole table: used on load, sheet switch, header toggle and filter change. */
 	function renderTable() {
 		table.textContent = "";
+		tbody = undefined;
+		lettersRow = undefined;
+		windowKey = "";
 		const sheet = currentSheet();
 		if (!sheet || sheet.colCount === 0) {
+			// Nothing to select in a sheet without columns.
+			state.visibleRows = [];
+			state.selection = null;
 			updateStatus();
 			return;
 		}
@@ -135,21 +226,23 @@
 
 		const colgroup = document.createElement("colgroup");
 		const rowNumCol = document.createElement("col");
-		rowNumCol.style.width = `${Math.max(40, String(sheet.rows.length + sheet.rowOffset).length * 8 + 16)}px`;
+		rowNumWidth = Math.max(40, String(sheet.rows.length + sheet.rowOffset).length * 8 + 16);
+		rowNumCol.style.width = `${rowNumWidth}px`;
 		colgroup.appendChild(rowNumCol);
-		let totalWidth = 0;
+		colLefts = [0];
 		for (const width of columnWidths()) {
 			const col = document.createElement("col");
 			col.style.width = `${width}px`;
-			totalWidth += width;
+			colLefts.push(colLefts[colLefts.length - 1] + width);
 			colgroup.appendChild(col);
 		}
-		table.style.width = `${totalWidth + parseFloat(rowNumCol.style.width)}px`;
+		table.style.width = `${colLefts[colLefts.length - 1] + rowNumWidth}px`;
 		table.appendChild(colgroup);
 
 		const thead = document.createElement("thead");
 		const letters = document.createElement("tr");
 		letters.className = "letters";
+		lettersRow = letters;
 		letters.appendChild(cornerCell());
 		for (let c = 0; c < sheet.colCount; c++) {
 			const th = document.createElement("th");
@@ -204,12 +297,19 @@
 	/** Highlight the column letters of the selection, like Excel does. */
 	function updateHeadHighlight() {
 		const sel = state.selection;
-		const activeCol = sel && sel.mode !== "row" ? sel.col : -1;
-		const fullRow = !!sel && sel.mode === "row";
-		table.querySelectorAll("thead tr.letters th[data-col]").forEach(th => {
-			const col = Number(/** @type {HTMLElement} */ (th).dataset.col);
-			th.classList.toggle("head-active", fullRow || col === activeCol);
-		});
+		for (const th of table.querySelectorAll("thead tr.letters th.head-active")) {
+			th.classList.remove("head-active");
+		}
+		if (!sel || !lettersRow) {
+			return;
+		}
+		if (sel.mode === "row") {
+			for (const th of lettersRow.querySelectorAll("th[data-col]")) {
+				th.classList.add("head-active");
+			}
+		} else {
+			lettersRow.querySelector(`th[data-col="${sel.col}"]`)?.classList.add("head-active");
+		}
 	}
 
 	function cornerCell() {
@@ -229,27 +329,84 @@
 		return tr;
 	}
 
-	/** Render only the rows inside the viewport, padded by spacers to keep the scrollbar size right. */
-	function renderBody() {
+	/**
+	 * Cell standing in for the columns that are not rendered.
+	 * @param {number} count
+	 */
+	function colSpacer(count) {
+		const td = document.createElement("td");
+		td.className = "col-spacer";
+		td.colSpan = count;
+		return td;
+	}
+
+	/**
+	 * @param {number} x horizontal position inside the columns, in px
+	 * @returns {number} index of the column holding it
+	 */
+	function columnAt(x) {
+		let lo = 0;
+		let hi = colLefts.length - 2;
+		while (lo < hi) {
+			const mid = (lo + hi + 1) >> 1;
+			if (colLefts[mid] <= x) {
+				lo = mid;
+			} else {
+				hi = mid - 1;
+			}
+		}
+		return lo;
+	}
+
+	/** Height of the body, and how much the scroll position is scaled down to keep it under MAX_BODY_HEIGHT. */
+	function bodyMetrics() {
+		const headHeight = table.tHead ? table.tHead.offsetHeight : 0;
+		const viewHeight = Math.max(0, grid.clientHeight - headHeight);
+		const rawHeight = state.visibleRows.length * ROW_HEIGHT;
+		if (rawHeight <= MAX_BODY_HEIGHT) {
+			return { viewHeight, bodyHeight: rawHeight, scale: 1 };
+		}
+		return { viewHeight, bodyHeight: MAX_BODY_HEIGHT, scale: (MAX_BODY_HEIGHT - viewHeight) / (rawHeight - viewHeight) };
+	}
+
+	/**
+	 * Render only the rows and columns inside the viewport, padded by spacers to keep the scrollbars right. Does
+	 * nothing when that window did not change, unless forced (the data changed).
+	 * @param {boolean} [force]
+	 */
+	function renderBody(force = false) {
 		const sheet = currentSheet();
 		if (!sheet || !tbody) {
 			return;
 		}
 		const total = state.visibleRows.length;
-		const first = Math.max(0, Math.floor(grid.scrollTop / ROW_HEIGHT) - OVERSCAN);
+		const { bodyHeight, scale } = bodyMetrics();
+		const position = grid.scrollTop / scale;
+		const first = Math.max(0, Math.floor(position / ROW_HEIGHT) - OVERSCAN);
 		const count = Math.ceil(grid.clientHeight / ROW_HEIGHT) + OVERSCAN * 2;
 		const last = Math.min(total, first + count);
-
-		const fragment = document.createDocumentFragment();
-		if (first > 0) {
-			fragment.appendChild(spacer(first * ROW_HEIGHT));
+		const colFirst = Math.max(0, columnAt(grid.scrollLeft) - COL_OVERSCAN);
+		const colLast = Math.min(sheet.colCount, columnAt(grid.scrollLeft + grid.clientWidth) + 1 + COL_OVERSCAN);
+		const key = [first, last, colFirst, colLast, total, scale].join();
+		if (!force && key === windowKey) {
+			return;
 		}
+		windowKey = key;
+
+		// Rows are rendered where the scroll position puts them, which differs from first * ROW_HEIGHT when scaled.
+		const topHeight =
+			scale === 1 ? first * ROW_HEIGHT : Math.max(0, grid.scrollTop - (position - first * ROW_HEIGHT));
+		const bottomHeight = Math.max(0, bodyHeight - topHeight - (last - first) * ROW_HEIGHT);
+		const fragment = document.createDocumentFragment();
+		if (topHeight > 0) {
+			fragment.appendChild(spacer(topHeight));
+		}
+		const sel = state.selection;
 		for (let i = first; i < last; i++) {
 			const rowIndex = state.visibleRows[i];
 			const row = sheet.rows[rowIndex];
 			const tr = document.createElement("tr");
 			tr.dataset.row = String(i);
-			const sel = state.selection;
 			const num = document.createElement("th");
 			num.className = "row-num";
 			num.textContent = String(rowIndex + sheet.rowOffset + 1);
@@ -257,7 +414,10 @@
 				num.classList.add("head-active");
 			}
 			tr.appendChild(num);
-			for (let c = 0; c < sheet.colCount; c++) {
+			if (colFirst > 0) {
+				tr.appendChild(colSpacer(colFirst));
+			}
+			for (let c = colFirst; c < colLast; c++) {
 				const td = document.createElement("td");
 				const value = row[c] ?? "";
 				td.textContent = value;
@@ -270,17 +430,57 @@
 				}
 				tr.appendChild(td);
 			}
+			if (colLast < sheet.colCount) {
+				tr.appendChild(colSpacer(sheet.colCount - colLast));
+			}
 			fragment.appendChild(tr);
 		}
-		if (last < total) {
-			fragment.appendChild(spacer((total - last) * ROW_HEIGHT));
+		if (bottomHeight > 0) {
+			fragment.appendChild(spacer(bottomHeight));
 		}
 		tbody.replaceChildren(fragment);
 	}
 
-	/** @param {string} value */
+	/** Update the selection classes of the rendered cells in place, so that no cell is replaced by a click. */
+	function updateSelectionClasses() {
+		if (!tbody) {
+			return;
+		}
+		for (const el of tbody.querySelectorAll(".selected, .in-range, .head-active")) {
+			el.classList.remove("selected", "in-range", "head-active");
+		}
+		const sel = state.selection;
+		if (!sel) {
+			return;
+		}
+		for (const tr of tbody.rows) {
+			if (tr.dataset.row === undefined) {
+				continue;
+			}
+			const row = Number(tr.dataset.row);
+			if (sel.mode !== "col" && row !== sel.row) {
+				continue;
+			}
+			tr.querySelector("th.row-num")?.classList.add("head-active");
+			if (sel.mode === "row") {
+				for (const td of tr.querySelectorAll("td[data-col]")) {
+					td.classList.add("in-range");
+				}
+			} else {
+				tr.querySelector(`td[data-col="${sel.col}"]`)?.classList.add(sel.mode === "cell" ? "selected" : "in-range");
+			}
+		}
+	}
+
+	/**
+	 * Numbers are right-aligned: optional sign and currency symbol, no leading zeros (codes like 0042 are text),
+	 * thousands separators only in groups of three, optional decimals, exponent and percent.
+	 * @param {unknown} value
+	 */
 	function isNumeric(value) {
-		return /^[-+]?[\d,]*\.?\d+(?:[eE][-+]?\d+)?%?$/.test(value.trim());
+		return /^[-+]?[$€£¥]?(?:(?:0|[1-9]\d{0,2}(?:,\d{3})+|[1-9]\d*)(?:\.\d+)?|\.\d+)(?:[eE][-+]?\d+)?%?$/.test(
+			String(value).trim()
+		);
 	}
 
 	function renderTabs() {
@@ -290,7 +490,11 @@
 			tab.className = "tab" + (index === state.sheetIndex ? " active" : "");
 			tab.textContent = sheet.name;
 			tab.title = sheet.name;
-			tab.addEventListener("click", () => selectSheet(index));
+			tab.addEventListener("click", () => {
+				selectSheet(index);
+				// The clicked button may be gone after the re-render: keep the keyboard working in the grid.
+				grid.focus({ preventScroll: true });
+			});
 			tabs.appendChild(tab);
 		});
 		// A single CSV sheet does not need tabs.
@@ -306,12 +510,13 @@
 		commitEdit();
 		commitBar();
 		discardDraft();
+		saveView();
 		state.sheetIndex = index;
-		state.selection = null;
-		grid.scrollTop = 0;
-		grid.scrollLeft = 0;
+		pinnedRows = new Set();
 		renderTabs();
 		renderTable();
+		restoreView();
+		renderBody(true);
 		updateSelectionBar();
 		persist();
 	}
@@ -322,9 +527,36 @@
 			status.textContent = "";
 			return;
 		}
+		if (sheet.colCount === 0) {
+			status.textContent = "0 rows";
+			return;
+		}
 		const dataRows = Math.max(0, sheet.rows.length - (state.header ? 1 : 0));
 		const shown = state.filter.trim() ? `${state.visibleRows.length.toLocaleString()} of ` : "";
 		status.textContent = `${shown}${dataRows.toLocaleString()} rows × ${sheet.colCount.toLocaleString()} columns`;
+	}
+
+	/**
+	 * Quote a value for a tab-separated clipboard text like Excel does, when it holds a tab, a line break or a quote.
+	 * @param {string} value
+	 * @param {boolean} [quoteQuotes] whether a lone quote also needs quoting (not for a single cell)
+	 */
+	function quoteValue(value, quoteQuotes = true) {
+		return (quoteQuotes ? /[\t\r\n"]/ : /[\t\r\n]/).test(value) ? `"${value.replace(/"/g, '""')}"` : value;
+	}
+
+	/**
+	 * Values of the selected row or column.
+	 * @param {Selection} sel
+	 * @returns {string[]}
+	 */
+	function selectedValues(sel) {
+		const sheet = currentSheet();
+		if (sel.mode === "row") {
+			const row = sheet.rows[state.visibleRows[sel.row]];
+			return Array.from({ length: sheet.colCount }, (_, c) => String(row[c] ?? ""));
+		}
+		return state.visibleRows.map(r => String(sheet.rows[r][sel.col] ?? ""));
 	}
 
 	/** Text of the selection: one value, a tab-separated row, or one value per line for a column. */
@@ -335,13 +567,18 @@
 			return "";
 		}
 		if (sel.mode === "row") {
-			const row = sheet.rows[state.visibleRows[sel.row]];
-			return Array.from({ length: sheet.colCount }, (_, c) => row[c] ?? "").join("\t");
+			return selectedValues(sel).map(v => quoteValue(v)).join("\t");
 		}
 		if (sel.mode === "col") {
-			return state.visibleRows.map(r => sheet.rows[r][sel.col] ?? "").join("\n");
+			return selectedValues(sel).map(v => quoteValue(v)).join("\n");
 		}
-		return sheet.rows[state.visibleRows[sel.row]][sel.col] ?? "";
+		return quoteValue(String(sheet.rows[state.visibleRows[sel.row]][sel.col] ?? ""), false);
+	}
+
+	/** Grow the top bar to its content, up to a few lines. */
+	function fitBar() {
+		cellValue.style.height = "auto";
+		cellValue.style.height = `${Math.min(MAX_BAR_HEIGHT, cellValue.scrollHeight + 2)}px`;
 	}
 
 	function updateSelectionBar() {
@@ -352,6 +589,7 @@
 			cellRef.textContent = "";
 			cellValue.value = "";
 			cellValue.readOnly = true;
+			fitBar();
 			return;
 		}
 		cellValue.readOnly = !state.editable || sel.mode !== "cell";
@@ -359,14 +597,15 @@
 		const colName = columnName(sel.col + sheet.colOffset);
 		if (sel.mode === "row") {
 			cellRef.textContent = `${rowNumber}:${rowNumber}`;
-			cellValue.value = selectionText().replace(/\t/g, " | ");
+			cellValue.value = selectedValues(sel).join(" | ").replace(/\r?\n/g, "⏎");
 		} else if (sel.mode === "col") {
 			cellRef.textContent = `${colName}:${colName}`;
-			cellValue.value = selectionText().replace(/\n/g, " | ");
+			cellValue.value = selectedValues(sel).join(" | ").replace(/\r?\n/g, "⏎");
 		} else {
 			cellRef.textContent = colName + rowNumber;
-			cellValue.value = selectionText();
+			cellValue.value = String(sheet.rows[state.visibleRows[sel.row]][sel.col] ?? "");
 		}
+		fitBar();
 	}
 
 	/**
@@ -378,7 +617,7 @@
 		commitEdit();
 		commitBar();
 		const sheet = currentSheet();
-		if (!sheet || !state.visibleRows.length) {
+		if (!sheet || !state.visibleRows.length || !sheet.colCount) {
 			return;
 		}
 		row = Math.max(0, Math.min(state.visibleRows.length - 1, row));
@@ -387,10 +626,15 @@
 			row = Math.min(state.visibleRows.length - 1, row);
 		}
 		col = Math.max(0, Math.min(sheet.colCount - 1, col));
+		tabLeaves = false;
 		state.selection = { mode, row, col };
 		scrollIntoView(mode === "col" ? null : row, mode === "row" ? null : col);
+		// Only rebuilds the rows when the scroll moved to another window: the clicked cell must stay in the DOM,
+		// or the second click of a double click would hit a detached element.
 		renderBody();
+		updateSelectionClasses();
 		updateSelectionBar();
+		persist();
 	}
 
 	/**
@@ -399,25 +643,20 @@
 	 */
 	function scrollIntoView(row, col) {
 		if (row !== null) {
-			const headHeight = table.tHead ? table.tHead.offsetHeight : 0;
+			const { viewHeight, scale } = bodyMetrics();
 			const top = row * ROW_HEIGHT;
-			const viewHeight = grid.clientHeight - headHeight;
-			if (top < grid.scrollTop) {
-				grid.scrollTop = top;
-			} else if (top + ROW_HEIGHT > grid.scrollTop + viewHeight) {
-				grid.scrollTop = top + ROW_HEIGHT - viewHeight;
+			const position = grid.scrollTop / scale;
+			if (top < position) {
+				grid.scrollTop = top * scale;
+			} else if (top + ROW_HEIGHT > position + viewHeight) {
+				grid.scrollTop = (top + ROW_HEIGHT - viewHeight) * scale;
 			}
 		}
-		if (col === null) {
+		if (col === null || col >= colLefts.length - 1) {
 			return;
 		}
-		const cols = table.querySelectorAll("col");
-		let left = 0;
-		for (let c = 1; c <= col; c++) {
-			left += parseFloat(cols[c].style.width);
-		}
-		const rowNumWidth = parseFloat(cols[0].style.width);
-		const width = parseFloat(cols[col + 1].style.width);
+		const left = colLefts[col];
+		const width = colLefts[col + 1] - left;
 		const viewWidth = grid.clientWidth - rowNumWidth;
 		if (left < grid.scrollLeft) {
 			grid.scrollLeft = left;
@@ -438,7 +677,12 @@
 		});
 	});
 
-	window.addEventListener("resize", () => renderBody());
+	// The window size, but also the toolbar wrapping, changes how many rows and columns fit.
+	new ResizeObserver(() => renderBody()).observe(grid);
+
+	grid.addEventListener("focusout", () => {
+		tabLeaves = false;
+	});
 
 	grid.addEventListener("mousedown", event => {
 		const target = /** @type {HTMLElement} */ (event.target);
@@ -506,11 +750,12 @@
 		sheet.rows.pop();
 		if (sheetIndex === state.sheetIndex) {
 			state.visibleRows = state.visibleRows.filter(r => r !== row);
+			pinnedRows.delete(row);
 			const sel = state.selection;
 			if (sel && sel.row >= state.visibleRows.length) {
 				state.selection = state.visibleRows.length ? { ...sel, row: state.visibleRows.length - 1 } : null;
 			}
-			renderBody();
+			renderBody(true);
 			updateStatus();
 		}
 	}
@@ -524,6 +769,15 @@
 		const sheet = state.sheets[target.sheet];
 		if (!sheet) {
 			return;
+		}
+		const needle = target.sheet === state.sheetIndex ? filterNeedle() : "";
+		if (needle) {
+			// A row that is shown stays shown after its edit, even when it stops matching the filter, until the
+			// filter changes (like in a spreadsheet).
+			const position = lowerBound(target.row);
+			if (state.visibleRows[position] === target.row) {
+				pinnedRows.add(target.row);
+			}
 		}
 		const rowCount = sheet.rows.length;
 		while (sheet.rows.length <= target.row) {
@@ -540,7 +794,7 @@
 			// The draft row became a real row.
 			draft = null;
 		}
-		// Undoing the first value of a new row removes the row again.
+		// Undoing the first value of a new row removes the row again. Rows that exist on disk are kept.
 		const loadedRows = loadedRowCounts[target.sheet] ?? 0;
 		while (
 			sheet.rows.length > loadedRows &&
@@ -552,23 +806,51 @@
 		if (target.sheet !== state.sheetIndex) {
 			return;
 		}
+		const sel = state.selection;
 		if (sheet.rows.length !== rowCount) {
 			// Rows added (redo) or removed (undo) at the end of the sheet.
 			state.visibleRows = state.visibleRows.filter(r => r < sheet.rows.length);
+			for (const row of pinnedRows) {
+				if (row >= sheet.rows.length) {
+					pinnedRows.delete(row);
+				}
+			}
 			const start = Math.max(rowCount, state.header ? 1 : 0);
 			for (let r = start; r < sheet.rows.length; r++) {
-				state.visibleRows.push(r);
+				if (!needle || pinnedRows.has(r) || rowMatches(sheet.rows[r], needle)) {
+					state.visibleRows.push(r);
+				}
 			}
-			const sel = state.selection;
 			if (sel && sel.row >= state.visibleRows.length) {
 				state.selection = state.visibleRows.length ? { ...sel, row: state.visibleRows.length - 1 } : null;
 			}
 			updateStatus();
+		} else if (needle && target.row < sheet.rows.length && !(state.header && target.row === 0)) {
+			// The edit may make a hidden row match (undo/redo, or an edit made in another view).
+			const position = lowerBound(target.row);
+			if (state.visibleRows[position] !== target.row && rowMatches(sheet.rows[target.row], needle)) {
+				state.visibleRows.splice(position, 0, target.row);
+				if (sel && sel.row >= position) {
+					state.selection = { ...sel, row: sel.row + 1 };
+				}
+				updateStatus();
+			}
 		}
 		if (state.header && target.row === 0) {
-			renderTable();
+			const th = table.querySelector(`thead tr.header-row th[data-col="${target.col}"]`);
+			if (th) {
+				// Only the header cell changed: keep the scroll position.
+				th.textContent = value;
+				/** @type {HTMLElement} */ (th).title = value;
+			} else {
+				// The sheet had no header row yet.
+				const scrollTop = grid.scrollTop;
+				renderTable();
+				grid.scrollTop = scrollTop;
+			}
+			renderBody(true);
 		} else {
-			renderBody();
+			renderBody(true);
 		}
 		if (!editing && document.activeElement !== cellValue) {
 			updateSelectionBar();
@@ -598,27 +880,39 @@
 		scrollIntoView(sel.row, sel.col);
 		renderBody();
 		const td = /** @type {HTMLElement | null} */ (
-			tbody.querySelector(`tr[data-row="${sel.row}"] td[data-col="${sel.col}"]`)
+			tbody?.querySelector(`tr[data-row="${sel.row}"] td[data-col="${sel.col}"]`) ?? null
 		);
 		if (!td) {
 			return;
 		}
 		editing = target;
+		editorDirty = false;
 		if (!editor.isConnected) {
 			grid.appendChild(editor);
 		}
 		editor.style.top = `${table.offsetTop + td.offsetTop}px`;
 		editor.style.left = `${table.offsetLeft + td.offsetLeft}px`;
 		editor.style.width = `${Math.max(td.offsetWidth, 120)}px`;
-		editor.style.height = `${td.offsetHeight}px`;
-		editor.value = initial === undefined ? currentSheet().rows[target.row]?.[target.col] ?? "" : "";
+		editorCellHeight = td.offsetHeight;
+		editor.value = initial === undefined ? String(currentSheet().rows[target.row]?.[target.col] ?? "") : "";
 		editor.hidden = false;
+		fitEditor();
 		editor.focus();
 		editor.setSelectionRange(editor.value.length, editor.value.length);
-		if (initial !== undefined) {
+		if (initial) {
 			// Typed like the following keys, so Ctrl+Z in the editor can undo it.
-			document.execCommand("insertText", false, initial);
+			if (!document.execCommand("insertText", false, initial)) {
+				editor.value = initial;
+				editorDirty = true;
+			}
 		}
+	}
+
+	let editorCellHeight = ROW_HEIGHT;
+	/** Grow the cell editor for values with several lines. */
+	function fitEditor() {
+		editor.style.height = `${editorCellHeight}px`;
+		editor.style.height = `${Math.max(editorCellHeight, Math.min(MAX_BAR_HEIGHT * 2, editor.scrollHeight + 4))}px`;
 	}
 
 	function commitEdit() {
@@ -626,13 +920,18 @@
 			return;
 		}
 		const target = editing;
+		const dirty = editorDirty;
 		editing = null;
+		editorDirty = false;
 		editor.hidden = true;
-		setCell(target, editor.value);
+		if (dirty) {
+			setCell(target, editor.value);
+		}
 	}
 
 	function cancelEdit() {
 		editing = null;
+		editorDirty = false;
 		editor.hidden = true;
 		grid.focus();
 	}
@@ -648,16 +947,32 @@
 		}
 	}
 
+	/** @param {KeyboardEvent} event key of an input method (IME) composition: it belongs to the IME */
+	function isComposing(event) {
+		return event.isComposing || event.keyCode === 229;
+	}
+
+	editor.addEventListener("input", () => {
+		editorDirty = true;
+		fitEditor();
+	});
 	editor.addEventListener("keydown", event => {
-		if (event.key === "Enter" || event.key === "Tab") {
+		if (isComposing(event)) {
+			return;
+		}
+		if (event.key === "Enter" && (event.altKey || event.shiftKey)) {
+			// New line inside the value.
+			event.preventDefault();
+			document.execCommand("insertText", false, "\n");
+		} else if (event.key === "Enter" || event.key === "Tab") {
 			event.preventDefault();
 			commitEdit();
 			grid.focus();
 			if (event.key === "Enter") {
-				if (!event.shiftKey && isLastRowSelected()) {
+				if (isLastRowSelected()) {
 					addDraftRow();
 				} else {
-					moveSelection(event.shiftKey ? -1 : 1, 0);
+					moveSelection(1, 0);
 				}
 			} else {
 				moveSelection(0, event.shiftKey ? -1 : 1);
@@ -685,7 +1000,9 @@
 			}
 			const key = event.key.toLowerCase();
 			const target = /** @type {HTMLElement} */ (event.target);
-			const typing = target instanceof HTMLInputElement && target.type !== "checkbox" && !target.readOnly;
+			const typing =
+				(target instanceof HTMLInputElement && target.type !== "checkbox" && !target.readOnly) ||
+				(target instanceof HTMLTextAreaElement && !target.readOnly);
 			if (key === "s") {
 				// Save what is being typed before VS Code saves the file.
 				if (editing) {
@@ -723,41 +1040,86 @@
 			return;
 		}
 		const target = barTarget;
+		const dirty = barDirty;
 		barTarget = null;
-		setCell(target, cellValue.value);
+		barDirty = false;
+		if (dirty) {
+			setCell(target, cellValue.value);
+		}
 	}
 	cellValue.addEventListener("focus", () => {
 		barTarget = cellValue.readOnly ? null : selectedCell();
+		barDirty = false;
 	});
 	cellValue.addEventListener("blur", () => commitBar());
+	cellValue.addEventListener("input", () => {
+		barDirty = true;
+		fitBar();
+	});
 	cellValue.addEventListener("keydown", event => {
-		if (event.key === "Enter") {
+		if (isComposing(event)) {
+			return;
+		}
+		if (event.key === "Enter" && (event.altKey || event.shiftKey)) {
+			if (!cellValue.readOnly) {
+				event.preventDefault();
+				document.execCommand("insertText", false, "\n");
+			}
+		} else if (event.key === "Enter") {
 			event.preventDefault();
 			commitBar();
 			grid.focus();
 		} else if (event.key === "Escape") {
 			event.preventDefault();
 			barTarget = null;
+			barDirty = false;
 			updateSelectionBar();
 			grid.focus();
 		}
 	});
 
 	grid.addEventListener("dblclick", event => {
-		if (/** @type {HTMLElement} */ (event.target).closest("tbody td[data-col]")) {
+		// Not limited to tbody: the cell may have been replaced by a re-render since the click.
+		if (/** @type {HTMLElement} */ (event.target).closest("td[data-col]")) {
 			startEdit();
 		}
 	});
 
 	openText.addEventListener("click", () => vscode.postMessage({ type: "openAsText" }));
 
-	grid.addEventListener("keydown", event => {
-		const sheet = currentSheet();
-		if (!sheet || event.target === editor) {
+	// Input methods (IME) start composing in the focused element: move to the editor before the first character.
+	grid.addEventListener("compositionstart", event => {
+		if (event.target !== editor && !editing && state.selection?.mode === "cell") {
+			startEdit("");
+		}
+	});
+
+	// Copy from the Edit or context menu, which does not go through the Ctrl+C key handled below.
+	document.addEventListener("copy", event => {
+		if (document.activeElement !== grid || editing || !state.selection) {
 			return;
 		}
-		const sel = state.selection || { mode: "cell", row: 0, col: 0 };
-		const page = Math.max(1, Math.floor(grid.clientHeight / ROW_HEIGHT) - 2);
+		event.clipboardData?.setData("text/plain", selectionText());
+		event.preventDefault();
+	});
+
+	const NAVIGATION_KEYS = new Set([
+		"ArrowUp",
+		"ArrowDown",
+		"ArrowLeft",
+		"ArrowRight",
+		"PageUp",
+		"PageDown",
+		"Home",
+		"End",
+		"Enter",
+	]);
+
+	grid.addEventListener("keydown", event => {
+		const sheet = currentSheet();
+		if (!sheet || event.target === editor || event.isComposing) {
+			return;
+		}
 		const ctrl = event.ctrlKey || event.metaKey;
 		if (ctrl && (event.key === "c" || event.key === "C")) {
 			if (state.selection) {
@@ -766,7 +1128,25 @@
 			}
 			return;
 		}
-		if (state.selection && state.selection.mode === "cell" && state.editable) {
+		if (event.key === "Escape") {
+			// Escape then Tab leaves the grid, since Tab otherwise moves between cells.
+			tabLeaves = true;
+			return;
+		}
+		const sel = state.selection;
+		if (!sel) {
+			// The first move selects the first cell.
+			if (NAVIGATION_KEYS.has(event.key) && !ctrl) {
+				event.preventDefault();
+				select(0, 0);
+			} else if (ctrl && (event.key === "Home" || event.key === "End" || event.key.startsWith("Arrow"))) {
+				event.preventDefault();
+				select(0, 0);
+			}
+			return;
+		}
+		const page = Math.max(1, Math.floor(grid.clientHeight / ROW_HEIGHT) - 2);
+		if (sel.mode === "cell" && state.editable) {
 			if (event.key === "F2") {
 				event.preventDefault();
 				startEdit();
@@ -780,7 +1160,14 @@
 				}
 				return;
 			}
-			if (event.key.length === 1 && !ctrl && !event.altKey) {
+			if (event.key === "Process" || event.keyCode === 229) {
+				// An input method starts composing: its keys must go to the editor, so do not cancel this one.
+				startEdit("");
+				return;
+			}
+			// AltGr (reported as Ctrl+Alt on Windows) produces characters on many keyboard layouts.
+			const altGr = event.getModifierState("AltGraph") || (event.ctrlKey && event.altKey);
+			if (event.key.length === 1 && !event.metaKey && ((!event.ctrlKey && !event.altKey) || altGr)) {
 				// Typing replaces the cell value, like in Excel.
 				event.preventDefault();
 				startEdit(event.key);
@@ -792,7 +1179,7 @@
 			addDraftRow();
 			return;
 		}
-		if (state.selection && event.key.startsWith("Arrow")) {
+		if (event.key.startsWith("Arrow")) {
 			const arrow = arrowToRowOrColumn(sel, event.key, ctrl);
 			if (arrow) {
 				event.preventDefault();
@@ -807,7 +1194,18 @@
 			case "ArrowDown": next = [ctrl ? Infinity : sel.row + 1, sel.col]; break;
 			case "ArrowLeft": next = [sel.row, ctrl ? 0 : sel.col - 1]; break;
 			case "ArrowRight": next = [sel.row, ctrl ? Infinity : sel.col + 1]; break;
-			case "Tab": next = [sel.row, sel.col + (event.shiftKey ? -1 : 1)]; break;
+			case "Tab": {
+				const lastRow = state.visibleRows.length - 1;
+				const atEdge = event.shiftKey
+					? sel.row === 0 && sel.col === 0
+					: sel.row === lastRow && sel.col === sheet.colCount - 1;
+				if (tabLeaves || atEdge) {
+					// Let the focus move on, so the grid is not a keyboard trap.
+					return;
+				}
+				next = [sel.row, sel.col + (event.shiftKey ? -1 : 1)];
+				break;
+			}
 			case "Enter": next = [sel.row + (event.shiftKey ? -1 : 1), sel.col]; break;
 			case "PageUp": next = [sel.row - page, sel.col]; break;
 			case "PageDown": next = [sel.row + page, sel.col]; break;
@@ -858,6 +1256,13 @@
 		return null;
 	}
 
+	/** Selections remembered for the sheets are positions in the rows shown: they do not survive a filter change. */
+	function forgetViews() {
+		for (const name of Object.keys(views)) {
+			delete views[name];
+		}
+	}
+
 	let filterTimer = 0;
 	search.addEventListener("input", () => {
 		clearTimeout(filterTimer);
@@ -865,6 +1270,8 @@
 			discardDraft();
 			state.filter = search.value;
 			state.selection = null;
+			pinnedRows = new Set();
+			forgetViews();
 			grid.scrollTop = 0;
 			renderTable();
 			updateSelectionBar();
@@ -876,9 +1283,12 @@
 		discardDraft();
 		state.header = headerToggle.checked;
 		state.selection = null;
+		pinnedRows = new Set();
+		forgetViews();
 		renderTable();
 		updateSelectionBar();
 		persist();
+		grid.focus({ preventScroll: true });
 	});
 
 	/**
@@ -892,8 +1302,8 @@
 			return;
 		}
 		selectSheet(sheetIndex);
-		const position = state.visibleRows.indexOf(row);
-		if (position >= 0) {
+		const position = lowerBound(row);
+		if (state.visibleRows[position] === row) {
 			select(position, col);
 		}
 	}
@@ -901,6 +1311,11 @@
 	window.addEventListener("message", event => {
 		const message = event.data;
 		if (message.type === "cell") {
+			if (message.echo) {
+				// The host echoing an edit made here: it is already applied, and applying it again could overwrite
+				// what has been typed since.
+				return;
+			}
 			// Undo/redo, or an edit made in another view of the same file.
 			applyCell({ sheet: message.sheet, row: message.row, col: message.col }, message.value);
 			if (message.reveal) {
@@ -908,15 +1323,31 @@
 			}
 			return;
 		}
+		if (message.type === "saved") {
+			// Rows that exist on disk now are no longer removed when they become empty.
+			if (Array.isArray(message.rowCounts)) {
+				loadedRowCounts = message.rowCounts.slice();
+			}
+			return;
+		}
 		editing = null;
+		editorDirty = false;
 		draft = null;
 		barTarget = null;
+		barDirty = false;
 		editor.hidden = true;
 		if (message.type === "error") {
 			state.sheets = [];
+			state.selection = null;
+			state.visibleRows = [];
+			loadedRowCounts = [];
+			tbody = undefined;
+			lettersRow = undefined;
+			windowKey = "";
 			table.textContent = "";
 			tabs.textContent = "";
 			status.textContent = "";
+			updateSelectionBar();
 			const error = document.createElement("div");
 			error.className = "error";
 			error.textContent = message.message;
@@ -929,8 +1360,10 @@
 		}
 		grid.querySelector(".error")?.remove();
 		const previousName = currentSheet()?.name;
+		saveView();
 		state.sheets = message.sheets;
 		loadedRowCounts = state.sheets.map(sheet => sheet.rows.length);
+		pinnedRows = new Set();
 		state.editable = !!message.editable;
 		openText.hidden = !message.isCsv;
 		// Keep the same sheet across reloads when it still exists.
@@ -940,16 +1373,11 @@
 		} else if (state.sheetIndex >= state.sheets.length) {
 			state.sheetIndex = 0;
 		}
-		if (state.selection) {
-			// Clamp selection to the new data size.
-			state.selection = null;
-		}
-		const scrollTop = state.restoreScroll || grid.scrollTop;
-		state.restoreScroll = 0;
 		renderTabs();
 		renderTable();
-		grid.scrollTop = scrollTop;
-		renderBody();
+		// Selection and scroll position are kept where they are still valid in the new data.
+		restoreView();
+		renderBody(true);
 		updateSelectionBar();
 		if (!state.sheets.length) {
 			status.textContent = "Empty file";

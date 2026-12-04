@@ -4,6 +4,13 @@
 	--head-bg: var(--vscode-editorGroupHeader-tabsBackground, var(--vscode-sideBar-background));
 	--head-fg: var(--vscode-descriptionForeground);
 	--selected: var(--vscode-focusBorder);
+	--contrast-border: var(--vscode-contrastActiveBorder, var(--vscode-focusBorder));
+}
+
+/* Colours that high-contrast themes leave unset or transparent need a solid or outlined replacement. */
+body.vscode-high-contrast,
+body.vscode-high-contrast-light {
+	--selected: var(--contrast-border);
 }
 
 html,
@@ -25,6 +32,7 @@ body {
 
 .toolbar {
 	display: flex;
+	flex-wrap: wrap;
 	align-items: center;
 	gap: 8px;
 	padding: 6px 8px;
@@ -37,7 +45,8 @@ body {
 	color: var(--head-fg);
 }
 
-input {
+input,
+textarea {
 	box-sizing: border-box;
 	height: 24px;
 	padding: 2px 6px;
@@ -48,13 +57,21 @@ input {
 	outline: none;
 }
 
-input:focus {
+input:focus,
+textarea:focus {
 	border-color: var(--vscode-focusBorder);
 }
 
 .cell-value {
-	flex: 1;
+	flex: 1 1 160px;
 	min-width: 80px;
+	min-height: 24px;
+	max-height: 110px;
+	resize: none;
+	overflow-x: hidden;
+	overflow-y: auto;
+	white-space: pre;
+	line-height: 18px;
 	font-family: var(--vscode-editor-font-family);
 }
 
@@ -104,6 +121,10 @@ input:focus {
 	box-sizing: border-box;
 	margin: 0;
 	padding: 0 5px;
+	resize: none;
+	overflow: hidden;
+	white-space: pre;
+	line-height: calc(var(--row-height) - 4px);
 	border: 2px solid var(--vscode-focusBorder);
 	background: var(--vscode-input-background);
 	color: var(--vscode-input-foreground);
@@ -117,9 +138,23 @@ input:focus {
 
 .grid {
 	flex: 1;
+	min-height: 0;
 	overflow: auto;
 	outline: none;
 	position: relative;
+	/* Rows are swapped while scrolling and positioned by spacers: the browser must not "anchor" to them. */
+	overflow-anchor: none;
+}
+
+.grid:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder, currentColor);
+	outline-offset: -1px;
+}
+
+button:focus-visible,
+.header-toggle input:focus-visible {
+	outline: 1px solid var(--vscode-focusBorder);
+	outline-offset: 1px;
 }
 
 table {
@@ -161,6 +196,18 @@ td.in-range {
 	background: var(--vscode-list-inactiveSelectionBackground);
 }
 
+body.vscode-high-contrast td.in-range,
+body.vscode-high-contrast-light td.in-range {
+	outline: 1px dashed var(--contrast-border);
+	outline-offset: -2px;
+}
+
+body.vscode-high-contrast th.head-active,
+body.vscode-high-contrast-light th.head-active {
+	outline: 1px solid var(--contrast-border);
+	outline-offset: -1px;
+}
+
 thead tr.letters th[data-col],
 thead tr.header-row th[data-col],
 tbody th.row-num {
@@ -169,7 +216,10 @@ tbody th.row-num {
 
 thead th.head-active,
 tbody th.head-active {
-	background: var(--vscode-list-activeSelectionBackground, var(--head-bg));
+	background-image: linear-gradient(
+		var(--vscode-list-activeSelectionBackground, var(--head-bg)),
+		var(--vscode-list-activeSelectionBackground, var(--head-bg))
+	);
 	color: var(--vscode-list-activeSelectionForeground, var(--vscode-editor-foreground));
 }
 
@@ -180,7 +230,9 @@ thead {
 }
 
 thead th {
-	background: var(--head-bg);
+	/* Sticky headers must stay opaque: a theme colour that is unset or transparent shows the editor colour. */
+	background-color: var(--vscode-editor-background);
+	background-image: linear-gradient(var(--head-bg), var(--head-bg));
 	font-weight: normal;
 	color: var(--head-fg);
 	text-align: center;
@@ -192,12 +244,20 @@ thead .header-row th {
 	text-align: left;
 }
 
+/* More specific than the rule above, which would otherwise style the row number like a header cell. */
+thead .header-row th.row-num {
+	color: var(--head-fg);
+	font-weight: normal;
+	text-align: right;
+}
+
 th.row-num,
 th.corner {
 	position: sticky;
 	left: 0;
 	z-index: 1;
-	background: var(--head-bg);
+	background-color: var(--vscode-editor-background);
+	background-image: linear-gradient(var(--head-bg), var(--head-bg));
 	color: var(--head-fg);
 	font-weight: normal;
 	text-align: right;
@@ -208,7 +268,8 @@ thead th.corner {
 	z-index: 3;
 }
 
-tr.spacer td {
+tr.spacer td,
+td.col-spacer {
 	padding: 0;
 	border: none;
 	cursor: default;

@@ -247,7 +247,7 @@ export class SheetEditorProvider implements vscode.CustomEditorProvider<SheetDoc
 <body>
 	<div class="toolbar">
 		<span class="cell-ref" id="cell-ref"></span>
-		<input class="cell-value" id="cell-value" readonly placeholder="Select a cell">
+		<textarea class="cell-value" id="cell-value" readonly rows="1" wrap="off" spellcheck="false" placeholder="Select a cell"></textarea>
 		<input class="search" id="search" type="search" placeholder="Filter rows…">
 		<label class="header-toggle"><input type="checkbox" id="header-toggle"> First row as header</label>
 		<button class="toolbar-button" id="open-text" hidden title="Reopen this file in the text editor">Open as Text</button>
