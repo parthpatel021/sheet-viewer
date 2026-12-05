@@ -7,6 +7,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.3.0] - 2026-12-05
+
+### Added
+
+- Save As converts between `.csv`, `.tsv`, `.xlsx` and `.xlsm`, and saves copies of `.xls`, `.ods` and `.xlsb` files.
+- CSV files in Windows-1252 (Latin-1) and UTF-16 are read and saved in their own encoding.
+- When a file changes on disk while it has unsaved edits, you choose to reload it or keep your edits, and saving
+  over a changed file asks first. Unsaved edits backed up before the file changed are restored only if you agree.
+- "Open as Text" with unsaved edits offers "Don't Save".
+- Cell values can hold several lines: `Shift+Enter` or `Alt+Enter` adds a line break while editing.
+- Copy from the Edit menu and the context menu; copied cells holding tabs, line breaks or quotes are quoted.
+- The selection and scroll position of each sheet are kept when switching sheets and when the file reloads.
+- Focus outlines and solid header colours in high-contrast themes.
+
+### Changed
+
+- Values like `00123`, `+5` or long ID numbers are saved to Excel files as text, so no digits are lost.
+- Editing a date, percent, currency, boolean or `1,234` value keeps it a number in Excel files, with its format.
+- New cells in Excel files take the style of their row or column.
+- Unedited lines of a CSV file are saved exactly as they were (line endings, quoting).
+- The zip structure of Excel files is kept: untouched parts are copied byte for byte.
+- `Tab` leaves the grid at its edges, after `Escape`, or when no cell is selected.
+- An edited row stays visible while the row filter is on, until the filter changes.
+- Wide and very long sheets scroll smoothly: columns are rendered on demand, and the last row of sheets with over
+  1.5 million rows can be reached.
+- Saving many edits to large Excel sheets is much faster.
+
+### Fixed
+
+- Edits typed while a save was running were lost.
+- `Ctrl+Z` / `Ctrl+Y` did not update the grid.
+- The BOM of UTF-8 CSV files was dropped on save, and non-UTF-8 CSV files were corrupted.
+- Changes made on disk while the file had unsaved edits were overwritten on the next save.
+- Undo after the file reloaded from disk wrote back old values.
+- Double-click did not start editing a cell.
+- Line breaks in cell values were removed when the cell was edited or the top bar was focused.
+- Empty or non-zip `.xlsx` files opened as editable and could never be saved.
+- Files from read-only sources (such as Git history) could be edited.
+- Rows added and then saved were removed again when cleared.
+- Saving a sheet whose name contains `'` failed.
+- Very large numbers wrote invalid Excel files, as did some characters not allowed in XML.
+- Editing the source cell of a shared formula could break the workbook.
+- Excel files with a stale used range hid some cells.
+- Cells without a position in the Excel file were duplicated when edited.
+- Clearing the last row of a CSV file without a final line break removed the row.
+- The CSV delimiter was guessed wrong when the first line had a stray quote.
+- The first arrow key with no cell selected skipped `A1`.
+- Typing characters that need `AltGr`, or IME input, did not start editing; `Enter` in an IME committed early.
+- An empty sheet broke keyboard navigation.
+- The toolbar was cut off in narrow editors.
+- Cells like `0042` or `1,2,3` were aligned as numbers.
+- "Open as Spreadsheet" showed in the command palette when it could do nothing.
+
 ## [0.2.0] - 2026-11-30
 
 ### Added
@@ -52,7 +105,8 @@ First release.
 - Excel files are saved by changing only the edited cells, keeping formatting, charts and macros.
 - Automatic reload when the file changes on disk.
 
-[Unreleased]: https://github.com/parthpatel021/sheet-viewer/compare/v0.2.0...HEAD
+[Unreleased]: https://github.com/parthpatel021/sheet-viewer/compare/v0.3.0...HEAD
+[0.3.0]: https://github.com/parthpatel021/sheet-viewer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/parthpatel021/sheet-viewer/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/parthpatel021/sheet-viewer/compare/v0.1.0...v0.1.1
 [0.1.0]: https://github.com/parthpatel021/sheet-viewer/releases/tag/v0.1.0
