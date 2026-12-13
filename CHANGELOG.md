@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Resize a column by dragging the right edge of its letter; double-click the edge to fit the content.
+
 ## [0.3.0] - 2026-12-05
 
 ### Added

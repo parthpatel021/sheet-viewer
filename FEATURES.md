@@ -27,6 +27,8 @@ To always open CSV files in the grid, add to your settings:
 - Smooth scrolling on large and wide files (only the visible rows and columns are rendered).
 - Row filter: keep only the rows that contain some text.
 - "First row as header" toggle that pins the first row.
+- Drag the right edge of a column letter to resize the column; double-click it to fit the content. Widths are
+  kept per sheet.
 - Follows the current VS Code color theme, including high-contrast themes.
 - Each sheet keeps its selection and scroll position when switching sheets or reloading.
 
