@@ -9,6 +9,9 @@
 	const MIN_COL_WIDTH = 48;
 	const MAX_COL_WIDTH = 320;
 	const COL_OVERSCAN = 3;
+	/** Narrowest width a column can be dragged to, and how many rows a double-click on its edge measures. */
+	const MIN_RESIZE_WIDTH = 24;
+	const FIT_SAMPLE_ROWS = 100000;
 	/** Browsers cap the height of an element (about 33M px in Chromium, less elsewhere): scale the scroll range above this. */
 	const MAX_BODY_HEIGHT = 10000000;
 	const MAX_BAR_HEIGHT = 110;
@@ -57,6 +60,11 @@
 	 * @type {Record<string, {selection: Selection | null, scrollTop: number, scrollLeft: number}>}
 	 */
 	const views = saved.views || {};
+	/**
+	 * Column widths set by the user, by sheet name and column index, in px.
+	 * @type {Record<string, Record<number, number>>}
+	 */
+	const customWidths = saved.widths || {};
 	/** Rows edited since the filter last changed: they stay shown even when they stop matching, like in a spreadsheet. */
 	/** @type {Set<number>} */
 	let pinnedRows = new Set();
@@ -111,6 +119,7 @@
 			filter: state.filter,
 			header: state.header,
 			views,
+			widths: customWidths,
 		});
 	}
 
@@ -205,7 +214,55 @@
 				}
 			}
 		}
-		return widths.map(len => Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, len * CHAR_WIDTH + 16)));
+		const custom = customWidths[sheet.name] || {};
+		return widths.map((len, c) => custom[c] ?? Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, len * CHAR_WIDTH + 16)));
+	}
+
+	/**
+	 * Set the width of a column of the current sheet, and remember it for the next renders.
+	 * @param {number} col
+	 * @param {number} width in px
+	 */
+	function setColumnWidth(col, width) {
+		const sheet = currentSheet();
+		const colEl = /** @type {HTMLElement | undefined} */ (table.querySelector("colgroup")?.children[col + 1]);
+		if (!sheet || !colEl) {
+			return;
+		}
+		width = Math.round(Math.max(MIN_RESIZE_WIDTH, width));
+		(customWidths[sheet.name] ??= {})[col] = width;
+		colEl.style.width = `${width}px`;
+		const delta = width - (colLefts[col + 1] - colLefts[col]);
+		for (let c = col + 1; c < colLefts.length; c++) {
+			colLefts[c] += delta;
+		}
+		table.style.width = `${colLefts[colLefts.length - 1] + rowNumWidth}px`;
+		// The columns in view may have changed.
+		renderBody();
+	}
+
+	/**
+	 * Width that fits the longest value of a column (header row included), measured in the font of the grid.
+	 * @param {number} col
+	 */
+	function fittedWidth(col) {
+		const sheet = currentSheet();
+		const context = document.createElement("canvas").getContext("2d");
+		if (!sheet || !context) {
+			return MIN_COL_WIDTH;
+		}
+		context.font = getComputedStyle(table).font;
+		let widest = context.measureText(columnName(col + sheet.colOffset)).width;
+		const limit = Math.min(sheet.rows.length, FIT_SAMPLE_ROWS);
+		for (let r = 0; r < limit; r++) {
+			const value = sheet.rows[r][col];
+			if (value) {
+				// Several lines are shown on one line, so the whole value counts.
+				widest = Math.max(widest, context.measureText(String(value)).width);
+			}
+		}
+		// Cell padding and border, plus a little room for bold header text.
+		return Math.ceil(widest) + 20;
 	}
 
 	/** Rebuild the whole table: used on load, sheet switch, header toggle and filter change. */
@@ -248,6 +305,10 @@
 			const th = document.createElement("th");
 			th.textContent = columnName(c + sheet.colOffset);
 			th.dataset.col = String(c);
+			const resizer = document.createElement("span");
+			resizer.className = "col-resizer";
+			resizer.title = "Drag to resize, double-click to fit";
+			th.appendChild(resizer);
 			letters.appendChild(th);
 		}
 		thead.appendChild(letters);
@@ -688,6 +749,16 @@
 		const target = /** @type {HTMLElement} */ (event.target);
 		const sel = state.selection;
 
+		// Right edge of a column letter: resize the column.
+		const resizer = /** @type {HTMLElement | null} */ (target.closest(".col-resizer"));
+		if (resizer) {
+			event.preventDefault();
+			if (event.button === 0) {
+				startResize(Number(/** @type {HTMLElement} */ (resizer.parentElement).dataset.col), event.clientX);
+			}
+			return;
+		}
+
 		// Column letter (or header-row cell): select the whole column.
 		const colHead = /** @type {HTMLElement | null} */ (target.closest("thead th[data-col]"));
 		if (colHead) {
@@ -712,6 +783,35 @@
 			select(row, Number(td.dataset.col));
 		}
 	});
+
+	/**
+	 * Drag the edge of a column letter to resize the column, until the mouse button is released.
+	 * @param {number} col
+	 * @param {number} startX
+	 */
+	function startResize(col, startX) {
+		// The cell editor is positioned over its cell: a resize would leave it in the wrong place.
+		commitEdit();
+		const startWidth = colLefts[col + 1] - colLefts[col];
+		document.body.classList.add("resizing");
+		/** @param {MouseEvent} event */
+		const move = event => {
+			if (!(event.buttons & 1)) {
+				// Released outside the webview, where the mouseup was not seen.
+				end();
+				return;
+			}
+			setColumnWidth(col, startWidth + event.clientX - startX);
+		};
+		const end = () => {
+			window.removeEventListener("mousemove", move);
+			window.removeEventListener("mouseup", end);
+			document.body.classList.remove("resizing");
+			persist();
+		};
+		window.addEventListener("mousemove", move);
+		window.addEventListener("mouseup", end);
+	}
 
 	/** @returns {CellTarget | null} the selected cell, when a single cell is selected */
 	function selectedCell() {
@@ -1079,8 +1179,17 @@
 	});
 
 	grid.addEventListener("dblclick", event => {
+		const target = /** @type {HTMLElement} */ (event.target);
+		const resizer = target.closest(".col-resizer");
+		if (resizer) {
+			// Fit the column to its content.
+			const col = Number(/** @type {HTMLElement} */ (resizer.parentElement).dataset.col);
+			setColumnWidth(col, fittedWidth(col));
+			persist();
+			return;
+		}
 		// Not limited to tbody: the cell may have been replaced by a re-render since the click.
-		if (/** @type {HTMLElement} */ (event.target).closest("td[data-col]")) {
+		if (target.closest("td[data-col]")) {
 			startEdit();
 		}
 	});

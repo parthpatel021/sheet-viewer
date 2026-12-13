@@ -214,6 +214,30 @@ tbody th.row-num {
 	cursor: pointer;
 }
 
+thead tr.letters th[data-col] {
+	position: relative;
+}
+
+/* Handle on the right edge of a column letter, dragged to resize the column. */
+.col-resizer {
+	position: absolute;
+	top: 0;
+	right: 0;
+	bottom: 0;
+	width: 6px;
+	cursor: col-resize;
+}
+
+.col-resizer:hover {
+	background: var(--vscode-focusBorder);
+}
+
+body.resizing,
+body.resizing * {
+	cursor: col-resize !important;
+	user-select: none;
+}
+
 thead th.head-active,
 tbody th.head-active {
 	background-image: linear-gradient(
