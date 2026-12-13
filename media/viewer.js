@@ -20,7 +20,7 @@
 	const table = /** @type {HTMLTableElement} */ (document.getElementById("table"));
 	const tabs = /** @type {HTMLDivElement} */ (document.getElementById("tabs"));
 	const status = /** @type {HTMLSpanElement} */ (document.getElementById("status"));
-	const cellRef = /** @type {HTMLSpanElement} */ (document.getElementById("cell-ref"));
+	const cellRef = /** @type {HTMLInputElement} */ (document.getElementById("cell-ref"));
 	const cellValue = /** @type {HTMLTextAreaElement} */ (document.getElementById("cell-value"));
 	const search = /** @type {HTMLInputElement} */ (document.getElementById("search"));
 	const headerToggle = /** @type {HTMLInputElement} */ (document.getElementById("header-toggle"));
@@ -73,6 +73,8 @@
 	/** Whether the user changed the text of the cell editor / of the top bar, so an untouched one never posts an edit. */
 	let editorDirty = false;
 	let barDirty = false;
+	/** Reference of the selection, shown in the cell reference box when the user is not typing in it. */
+	let cellRefText = "";
 
 	/**
 	 * Cell being edited, in the in-cell editor or in the top bar. `row` is an index in sheet.rows.
@@ -647,7 +649,7 @@
 		const sel = state.selection;
 		updateHeadHighlight();
 		if (!sheet || !sel) {
-			cellRef.textContent = "";
+			setCellRef("");
 			cellValue.value = "";
 			cellValue.readOnly = true;
 			fitBar();
@@ -657,13 +659,13 @@
 		const rowNumber = state.visibleRows[sel.row] + sheet.rowOffset + 1;
 		const colName = columnName(sel.col + sheet.colOffset);
 		if (sel.mode === "row") {
-			cellRef.textContent = `${rowNumber}:${rowNumber}`;
+			setCellRef(`${rowNumber}:${rowNumber}`);
 			cellValue.value = selectedValues(sel).join(" | ").replace(/\r?\n/g, "⏎");
 		} else if (sel.mode === "col") {
-			cellRef.textContent = `${colName}:${colName}`;
+			setCellRef(`${colName}:${colName}`);
 			cellValue.value = selectedValues(sel).join(" | ").replace(/\r?\n/g, "⏎");
 		} else {
-			cellRef.textContent = colName + rowNumber;
+			setCellRef(colName + rowNumber);
 			cellValue.value = String(sheet.rows[state.visibleRows[sel.row]][sel.col] ?? "");
 		}
 		fitBar();
@@ -1175,6 +1177,101 @@
 			barDirty = false;
 			updateSelectionBar();
 			grid.focus();
+		}
+	});
+
+	// The cell reference box: shows the selection, and goes to a cell, row or column typed in it.
+	/** @param {string} text reference of the selection */
+	function setCellRef(text) {
+		cellRefText = text;
+		// Not while the user is typing a reference.
+		if (document.activeElement !== cellRef) {
+			cellRef.value = text;
+		}
+	}
+
+	/** @param {string} letters column letters, e.g. "AB" */
+	function columnIndex(letters) {
+		let index = 0;
+		for (const char of letters) {
+			index = index * 26 + (char.charCodeAt(0) - 64);
+		}
+		return index - 1;
+	}
+
+	/**
+	 * Select the cell (`C120`), row (`5:5`) or column (`D:D`) of a reference, as labelled in the sheet.
+	 * @param {string} text
+	 * @returns {boolean} false when the reference is invalid, or not shown (outside the sheet, hidden by the filter)
+	 */
+	function goToReference(text) {
+		const sheet = currentSheet();
+		if (!sheet || !sheet.colCount || !state.visibleRows.length) {
+			return false;
+		}
+		const ref = text.trim().toUpperCase().replace(/\$/g, "");
+		/** @param {string} number row number as labelled; returns its position in visibleRows, or -1 */
+		const rowPosition = number => {
+			const row = Number(number) - 1 - sheet.rowOffset;
+			const position = lowerBound(row);
+			return row >= 0 && state.visibleRows[position] === row ? position : -1;
+		};
+		/** @param {string} letters column letters as labelled; returns the column index, or -1 */
+		const colPosition = letters => {
+			const col = columnIndex(letters) - sheet.colOffset;
+			return col >= 0 && col < sheet.colCount ? col : -1;
+		};
+		const sel = state.selection;
+		let match;
+		if ((match = /^([A-Z]{1,3})(\d{1,7})$/.exec(ref))) {
+			const col = colPosition(match[1]);
+			const row = rowPosition(match[2]);
+			if (col < 0 || row < 0) {
+				return false;
+			}
+			select(row, col);
+		} else if ((match = /^(\d{1,7}):(\d{1,7})$/.exec(ref)) && match[1] === match[2]) {
+			const row = rowPosition(match[1]);
+			if (row < 0) {
+				return false;
+			}
+			select(row, sel ? sel.col : 0, "row");
+		} else if ((match = /^([A-Z]{1,3}):([A-Z]{1,3})$/.exec(ref)) && match[1] === match[2]) {
+			const col = colPosition(match[1]);
+			if (col < 0) {
+				return false;
+			}
+			select(sel ? sel.row : 0, col, "col");
+		} else {
+			return false;
+		}
+		return true;
+	}
+
+	cellRef.addEventListener("focus", () => cellRef.select());
+	cellRef.addEventListener("input", () => cellRef.classList.remove("invalid"));
+	cellRef.addEventListener("blur", () => {
+		cellRef.classList.remove("invalid");
+		cellRef.value = cellRefText;
+	});
+	cellRef.addEventListener("keydown", event => {
+		if (isComposing(event)) {
+			return;
+		}
+		if (event.key === "Enter") {
+			event.preventDefault();
+			const text = cellRef.value;
+			// Leave the box first, so the selection it goes to is shown in it.
+			grid.focus({ preventScroll: true });
+			if (!goToReference(text)) {
+				cellRef.focus();
+				cellRef.value = text;
+				cellRef.select();
+				cellRef.classList.add("invalid");
+			}
+		} else if (event.key === "Escape") {
+			event.preventDefault();
+			grid.focus({ preventScroll: true });
 		}
 	});
 

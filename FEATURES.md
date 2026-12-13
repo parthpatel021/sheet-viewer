@@ -36,6 +36,9 @@ To always open CSV files in the grid, add to your settings:
 
 - Cell selection with keyboard navigation; the cell value is shown in the top bar.
 - Click a row number or column letter to select the whole row or column.
+- Type a cell reference such as `C120` in the box at the top left and press `Enter` to go to that cell; `5:5`
+  selects a row and `D:D` a column. A reference outside the sheet or hidden by the row filter is marked
+  invalid and the selection does not change.
 - `Ctrl+C` / `Cmd+C`, or Copy from the Edit or context menu, copies the selection: a cell, a row as
   tab-separated values, or a column with one value per line. Values holding tabs, line breaks or quotes are
   quoted.
