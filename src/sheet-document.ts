@@ -126,7 +126,8 @@ export class SheetDocument implements vscode.CustomDocument {
 		try {
 			const bytes = await vscode.workspace.fs.readFile(this.uri);
 			if (this.kind === "csv") {
-				const { text, encoding } = decodeText(bytes);
+				const setting = vscode.workspace.getConfiguration("sheetViewer", this.uri).get<string>("csvEncoding");
+				const { text, encoding } = decodeText(bytes, isTextEncodingName(setting) ? setting : undefined);
 				const delimiter = this.ext === ".tsv" ? "\t" : detectDelimiter(text.replace(/^\uFEFF/, ""));
 				const { rows, format } = parseCsv(text, delimiter);
 				csv = { format, encoding };
@@ -396,16 +397,38 @@ function toSheetData(name: string, sheet: XLSX.WorkSheet): SheetData {
 	};
 }
 
+/** Single-byte encodings a CSV can be read and written back in (the `sheetViewer.csvEncoding` setting). */
+const SINGLE_BYTE_ENCODINGS = [
+	"windows-1250",
+	"windows-1251",
+	"windows-1252",
+	"windows-1253",
+	"windows-1254",
+	"windows-1255",
+	"windows-1256",
+	"windows-1257",
+	"windows-1258",
+	"iso-8859-2",
+	"iso-8859-15",
+] as const;
+const TEXT_ENCODINGS = ["utf-8", "utf-16le", "utf-16be", ...SINGLE_BYTE_ENCODINGS] as const;
+
 /** Text encodings a CSV is read and written back in. */
-export type TextEncodingName = "utf-8" | "utf-16le" | "utf-16be" | "windows-1252";
+export type TextEncodingName = (typeof TEXT_ENCODINGS)[number];
+
+function isTextEncodingName(value: unknown): value is TextEncodingName {
+	return (TEXT_ENCODINGS as readonly unknown[]).includes(value);
+}
 
 /**
- * Guess the encoding of a CSV: UTF-16 by its BOM (or by the zero bytes of mostly-ASCII text), else UTF-8 when the
- * bytes are valid UTF-8, else windows-1252. The BOM is kept in the text, so the CSV parser can record it.
+ * Decode a CSV in the `chosen` encoding, or guess it: UTF-16 by its BOM (or by the zero bytes of mostly-ASCII
+ * text), else UTF-8 when the bytes are valid UTF-8, else windows-1252. A BOM always wins over the chosen encoding.
+ * The BOM is kept in the text, so the CSV parser can record it.
  */
-function decodeText(bytes: Uint8Array): { text: string; encoding: TextEncodingName } {
-	const encoding = detectEncoding(bytes);
-	if (encoding === "utf-8") {
+function decodeText(bytes: Uint8Array, chosen?: TextEncodingName): { text: string; encoding: TextEncodingName } {
+	const bom = bomEncoding(bytes);
+	const encoding = bom ?? chosen ?? detectEncoding(bytes);
+	if (encoding === "utf-8" && !chosen) {
 		try {
 			return { text: new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes), encoding };
 		} catch {
@@ -415,13 +438,20 @@ function decodeText(bytes: Uint8Array): { text: string; encoding: TextEncodingNa
 	return { text: new TextDecoder(encoding, { ignoreBOM: true }).decode(bytes), encoding };
 }
 
-function detectEncoding(bytes: Uint8Array): TextEncodingName {
+function bomEncoding(bytes: Uint8Array): TextEncodingName | undefined {
+	if (bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+		return "utf-8";
+	}
 	if (bytes[0] === 0xff && bytes[1] === 0xfe) {
 		return "utf-16le";
 	}
 	if (bytes[0] === 0xfe && bytes[1] === 0xff) {
 		return "utf-16be";
 	}
+	return undefined;
+}
+
+function detectEncoding(bytes: Uint8Array): TextEncodingName {
 	// UTF-16 without BOM: ASCII characters leave a zero byte in every other position.
 	const length = Math.min(bytes.length, 1024) & ~1;
 	let evenZeros = 0;
@@ -440,29 +470,40 @@ function detectEncoding(bytes: Uint8Array): TextEncodingName {
 	return "utf-8";
 }
 
-let windows1252Bytes: Map<string, number> | undefined;
+const singleByteTables = new Map<string, Map<string, number>>();
 
-/** Encode `text` back in the encoding it was read with. Throws rather than write a character windows-1252 lacks. */
+/** Character -> byte of a single-byte encoding: the inverse of its decoder, so every byte read comes back unchanged. */
+function singleByteTable(encoding: string): Map<string, number> {
+	let table = singleByteTables.get(encoding);
+	if (!table) {
+		const decoder = new TextDecoder(encoding);
+		table = new Map();
+		for (let byte = 0; byte < 256; byte++) {
+			const char = decoder.decode(new Uint8Array([byte]));
+			// Bytes the encoding leaves undefined decode to U+FFFD: that character has no byte to go back to.
+			if (char !== "�") {
+				table.set(char, byte);
+			}
+		}
+		singleByteTables.set(encoding, table);
+	}
+	return table;
+}
+
+/** Encode `text` back in the encoding it was read with. Throws rather than write a character the encoding lacks. */
 function encodeText(text: string, encoding: TextEncodingName): Uint8Array {
 	if (encoding === "utf-8") {
 		return new TextEncoder().encode(text);
 	}
-	if (encoding === "windows-1252") {
-		// The inverse of the decoder used on load, so every byte read comes back unchanged.
-		if (!windows1252Bytes) {
-			const decoder = new TextDecoder("windows-1252");
-			windows1252Bytes = new Map();
-			for (let byte = 0; byte < 256; byte++) {
-				windows1252Bytes.set(decoder.decode(new Uint8Array([byte])), byte);
-			}
-		}
+	if (encoding !== "utf-16le" && encoding !== "utf-16be") {
+		const table = singleByteTable(encoding);
 		const bytes = new Uint8Array(text.length);
 		for (let i = 0; i < text.length; i++) {
-			const byte = windows1252Bytes.get(text[i]);
+			const byte = table.get(text[i]);
 			if (byte === undefined) {
 				const char = String.fromCodePoint(text.codePointAt(i)!);
 				throw new Error(
-					`"${char}" cannot be saved: the file is encoded in Windows-1252 (Latin-1), which has no such character. ` +
+					`"${char}" cannot be saved: the file is encoded in ${encoding}, which has no such character. ` +
 						"Remove it, or convert the file to UTF-8 first."
 				);
 			}

@@ -74,6 +74,51 @@
         "priority": "option"
       }
     ],
+    "configuration": {
+      "title": "Sheet Viewer",
+      "properties": {
+        "sheetViewer.csvEncoding": {
+          "type": "string",
+          "scope": "resource",
+          "default": "auto",
+          "enum": [
+            "auto",
+            "utf-8",
+            "utf-16le",
+            "utf-16be",
+            "windows-1250",
+            "windows-1251",
+            "windows-1252",
+            "windows-1253",
+            "windows-1254",
+            "windows-1255",
+            "windows-1256",
+            "windows-1257",
+            "windows-1258",
+            "iso-8859-2",
+            "iso-8859-15"
+          ],
+          "enumDescriptions": [
+            "Detect: UTF-16 or UTF-8 when the file is valid UTF-8, otherwise Windows-1252.",
+            "UTF-8",
+            "UTF-16 LE",
+            "UTF-16 BE",
+            "Central European (Windows-1250)",
+            "Cyrillic (Windows-1251)",
+            "Western European, Latin-1 (Windows-1252)",
+            "Greek (Windows-1253)",
+            "Turkish (Windows-1254)",
+            "Hebrew (Windows-1255)",
+            "Arabic (Windows-1256)",
+            "Baltic (Windows-1257)",
+            "Vietnamese (Windows-1258)",
+            "Central European (ISO 8859-2)",
+            "Western European with euro sign (ISO 8859-15)"
+          ],
+          "markdownDescription": "Encoding used to read CSV and TSV files, and to save them again. A byte order mark (BOM) in the file takes precedence."
+        }
+      }
+    },
     "commands": [
       {
         "command": "sheetViewer.openAsSheet",

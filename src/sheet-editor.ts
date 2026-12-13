@@ -182,6 +182,24 @@ export class SheetEditorProvider implements vscode.CustomEditorProvider<SheetDoc
 		const watcher = vscode.workspace.createFileSystemWatcher(
 			new vscode.RelativePattern(vscode.Uri.joinPath(document.uri, ".."), path.posix.basename(document.uri.path))
 		);
+		// A new CSV encoding setting reads the file again; unsaved edits are not thrown away for it.
+		vscode.workspace.onDidChangeConfiguration(
+			event => {
+				if (document.kind !== "csv" || !event.affectsConfiguration("sheetViewer.csvEncoding", document.uri)) {
+					return;
+				}
+				if (document.isDirty) {
+					vscode.window.showInformationMessage(
+						`${document.fileName} has unsaved edits, so it was not read again in the new encoding. ` +
+							"Save or revert it, then reopen it."
+					);
+				} else {
+					document.reload();
+				}
+			},
+			null,
+			disposables
+		);
 		watcher.onDidChange(scheduleReload, null, disposables);
 		watcher.onDidCreate(scheduleReload, null, disposables);
 		disposables.push(watcher);
