@@ -264,7 +264,7 @@ export class SheetEditorProvider implements vscode.CustomEditorProvider<SheetDoc
 </head>
 <body>
 	<div class="toolbar">
-		<span class="cell-ref" id="cell-ref"></span>
+		<input class="cell-ref" id="cell-ref" type="text" spellcheck="false" autocomplete="off" placeholder="A1" aria-label="Cell reference" title="Type a cell (C120), row (5:5) or column (D:D) and press Enter to go to it">
 		<textarea class="cell-value" id="cell-value" readonly rows="1" wrap="off" spellcheck="false" placeholder="Select a cell"></textarea>
 		<input class="search" id="search" type="search" placeholder="Filter rows…">
 		<label class="header-toggle"><input type="checkbox" id="header-toggle"> First row as header</label>

@@ -40,9 +40,13 @@ body {
 }
 
 .cell-ref {
-	min-width: 56px;
+	width: 88px;
 	font-family: var(--vscode-editor-font-family);
-	color: var(--head-fg);
+}
+
+.cell-ref.invalid,
+.cell-ref.invalid:focus {
+	border-color: var(--vscode-inputValidation-errorBorder, var(--vscode-errorForeground));
 }
 
 input,
