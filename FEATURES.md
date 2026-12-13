@@ -94,3 +94,6 @@ Editing works for `.csv`, `.tsv`, `.xlsx` and `.xlsm` files.
   Excel values are shown with their cell formatting.
 - CSV files are read as UTF-8, UTF-16 or Windows-1252 (Latin-1), and saved in the same encoding. Saving
   fails with a message if a value cannot be written in that encoding.
+- To read CSV files in another encoding (Windows-1250 to 1258, ISO 8859-2, ISO 8859-15), set
+  `sheetViewer.csvEncoding`. A byte order mark in the file takes precedence. Open CSV files without unsaved
+  edits are read again when the setting changes.

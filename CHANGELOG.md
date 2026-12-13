@@ -10,6 +10,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - Resize a column by dragging the right edge of its letter; double-click the edge to fit the content.
+- `sheetViewer.csvEncoding` setting to choose the encoding of CSV files (Windows-1250 to 1258, ISO 8859-2,
+  ISO 8859-15, UTF-8, UTF-16); the file is saved in the same encoding.
 
 ## [0.3.0] - 2026-12-05
 
