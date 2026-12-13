@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.4.0] - 2026-12-13
+
 ### Added
 
 - Resize a column by dragging the right edge of its letter; double-click the edge to fit the content.
@@ -113,7 +115,8 @@ First release.
 - Excel files are saved by changing only the edited cells, keeping formatting, charts and macros.
 - Automatic reload when the file changes on disk.
 
-[Unreleased]: https://github.com/parthpatel021/sheet-viewer/compare/v0.3.0...HEAD
+[Unreleased]: https://github.com/parthpatel021/sheet-viewer/compare/v0.4.0...HEAD
+[0.4.0]: https://github.com/parthpatel021/sheet-viewer/compare/v0.3.0...v0.4.0
 [0.3.0]: https://github.com/parthpatel021/sheet-viewer/compare/v0.2.0...v0.3.0
 [0.2.0]: https://github.com/parthpatel021/sheet-viewer/compare/v0.1.1...v0.2.0
 [0.1.1]: https://github.com/parthpatel021/sheet-viewer/compare/v0.1.0...v0.1.1
