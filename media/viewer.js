@@ -65,6 +65,12 @@
 	 * @type {Record<string, Record<number, number>>}
 	 */
 	const customWidths = saved.widths || {};
+	/**
+	 * Sort of each sheet, by sheet name. It only changes the order the rows are shown in, never the file.
+	 * @typedef {{col: number, dir: "asc" | "desc"}} Sort
+	 * @type {Record<string, Sort>}
+	 */
+	const sorts = saved.sorts || {};
 	/** Rows edited since the filter last changed: they stay shown even when they stop matching, like in a spreadsheet. */
 	/** @type {Set<number>} */
 	let pinnedRows = new Set();
@@ -122,6 +128,7 @@
 			header: state.header,
 			views,
 			widths: customWidths,
+			sorts,
 		});
 	}
 
@@ -181,11 +188,110 @@
 				result.push(i);
 			}
 		}
-		state.visibleRows = result;
+		state.visibleRows = sortRows(result);
+	}
+
+	/** @returns {Sort | null} the sort of the current sheet, if its column still exists */
+	function currentSort() {
+		const sheet = currentSheet();
+		const sort = sheet && sorts[sheet.name];
+		return sort && sort.col < sheet.colCount ? sort : null;
+	}
+
+	const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: "base" });
+
+	/**
+	 * Value a cell is sorted by: a number for numeric text, the trimmed text otherwise, null for an empty cell.
+	 * @param {unknown} value
+	 * @returns {number | string | null}
+	 */
+	function sortKey(value) {
+		const text = String(value ?? "").trim();
+		if (text === "") {
+			return null;
+		}
+		if (isNumeric(text)) {
+			const number = Number(text.replace(/[$€£¥,%]/g, ""));
+			return text.endsWith("%") ? number / 100 : number;
+		}
+		return text;
 	}
 
 	/**
-	 * Position of a row in visibleRows (which is sorted), or where it would be inserted.
+	 * Order of two rows under a sort, like a spreadsheet: numbers before text, empty cells always last, and rows
+	 * with equal values in their file order.
+	 * @param {{row: number, key: number | string | null}} a
+	 * @param {{row: number, key: number | string | null}} b
+	 * @param {Sort} sort
+	 */
+	function compareSortItems(a, b, sort) {
+		if (a.key === null || b.key === null) {
+			return a.key === b.key ? a.row - b.row : a.key === null ? 1 : -1;
+		}
+		let order;
+		if (typeof a.key === "number") {
+			order = typeof b.key === "number" ? a.key - b.key : -1;
+		} else {
+			order = typeof b.key === "number" ? 1 : collator.compare(a.key, b.key);
+		}
+		return (sort.dir === "asc" ? order : -order) || a.row - b.row;
+	}
+
+	/**
+	 * Rows of the current sheet in the order of its sort.
+	 * @param {number[]} rows indices in sheet.rows, in file order
+	 */
+	function sortRows(rows) {
+		const sort = currentSort();
+		if (!sort) {
+			return rows;
+		}
+		const sheet = currentSheet();
+		const items = rows.map(row => ({ row, key: sortKey(sheet.rows[row][sort.col]) }));
+		items.sort((a, b) => compareSortItems(a, b, sort));
+		return items.map(item => item.row);
+	}
+
+	/**
+	 * Position of a row in visibleRows, or -1 when it is not shown.
+	 * @param {number} rowIndex index in sheet.rows
+	 */
+	function positionOf(rowIndex) {
+		if (currentSort()) {
+			return state.visibleRows.indexOf(rowIndex);
+		}
+		const position = lowerBound(rowIndex);
+		return state.visibleRows[position] === rowIndex ? position : -1;
+	}
+
+	/**
+	 * Where a row that is not shown goes in visibleRows: its file order, or its place in the sort.
+	 * @param {number} rowIndex index in sheet.rows
+	 */
+	function insertionPoint(rowIndex) {
+		const sort = currentSort();
+		if (!sort) {
+			return lowerBound(rowIndex);
+		}
+		const sheet = currentSheet();
+		const item = { row: rowIndex, key: sortKey(sheet.rows[rowIndex][sort.col]) };
+		const rows = state.visibleRows;
+		let lo = 0;
+		let hi = rows.length;
+		while (lo < hi) {
+			const mid = (lo + hi) >> 1;
+			const other = { row: rows[mid], key: sortKey(sheet.rows[rows[mid]][sort.col]) };
+			if (compareSortItems(other, item, sort) < 0) {
+				lo = mid + 1;
+			} else {
+				hi = mid;
+			}
+		}
+		return lo;
+	}
+
+	/**
+	 * Position of a row in visibleRows when it is in file order (no sort), or where it would be inserted.
 	 * @param {number} rowIndex index in sheet.rows
 	 */
 	function lowerBound(rowIndex) {
@@ -303,14 +409,32 @@
 		letters.className = "letters";
 		lettersRow = letters;
 		letters.appendChild(cornerCell());
+		const sort = currentSort();
 		for (let c = 0; c < sheet.colCount; c++) {
 			const th = document.createElement("th");
-			th.textContent = columnName(c + sheet.colOffset);
+			const name = columnName(c + sheet.colOffset);
+			th.textContent = name;
 			th.dataset.col = String(c);
 			const resizer = document.createElement("span");
 			resizer.className = "col-resizer";
 			resizer.title = "Drag to resize, double-click to fit";
 			th.appendChild(resizer);
+			const sorted = sort && sort.col === c ? sort.dir : null;
+			if (sorted) {
+				th.setAttribute("aria-sort", sorted === "asc" ? "ascending" : "descending");
+			}
+			const button = document.createElement("button");
+			button.className = "sort-button" + (sorted ? " active" : "");
+			button.tabIndex = -1;
+			button.textContent = sorted === "asc" ? "↑" : sorted === "desc" ? "↓" : "⇅";
+			button.title =
+				sorted === "asc"
+					? `Sorted by column ${name}, ascending: click to sort descending`
+					: sorted === "desc"
+						? `Sorted by column ${name}, descending: click to restore the file order`
+						: `Sort rows by column ${name}`;
+			button.setAttribute("aria-label", button.title);
+			th.appendChild(button);
 			letters.appendChild(th);
 		}
 		thead.appendChild(letters);
@@ -596,7 +720,9 @@
 		}
 		const dataRows = Math.max(0, sheet.rows.length - (state.header ? 1 : 0));
 		const shown = state.filter.trim() ? `${state.visibleRows.length.toLocaleString()} of ` : "";
-		status.textContent = `${shown}${dataRows.toLocaleString()} rows × ${sheet.colCount.toLocaleString()} columns`;
+		const sort = currentSort();
+		const sorted = sort ? ` · sorted by ${columnName(sort.col + sheet.colOffset)} ${sort.dir === "asc" ? "↑" : "↓"}` : "";
+		status.textContent = `${shown}${dataRows.toLocaleString()} rows × ${sheet.colCount.toLocaleString()} columns${sorted}`;
 	}
 
 	/**
@@ -761,6 +887,18 @@
 			return;
 		}
 
+		// Sort button in a column letter: sort the rows by that column, without changing the selection.
+		const sortButton = /** @type {HTMLElement | null} */ (target.closest(".sort-button"));
+		if (sortButton) {
+			// Keep the focus (and the keyboard) in the grid.
+			event.preventDefault();
+			const th = /** @type {HTMLElement | null} */ (sortButton.closest("th[data-col]"));
+			if (th) {
+				toggleSort(Number(th.dataset.col));
+			}
+			return;
+		}
+
 		// Column letter (or header-row cell): select the whole column.
 		const colHead = /** @type {HTMLElement | null} */ (target.closest("thead th[data-col]"));
 		if (colHead) {
@@ -876,8 +1014,7 @@
 		if (needle) {
 			// A row that is shown stays shown after its edit, even when it stops matching the filter, until the
 			// filter changes (like in a spreadsheet).
-			const position = lowerBound(target.row);
-			if (state.visibleRows[position] === target.row) {
+			if (positionOf(target.row) >= 0) {
 				pinnedRows.add(target.row);
 			}
 		}
@@ -929,8 +1066,8 @@
 			updateStatus();
 		} else if (needle && target.row < sheet.rows.length && !(state.header && target.row === 0)) {
 			// The edit may make a hidden row match (undo/redo, or an edit made in another view).
-			const position = lowerBound(target.row);
-			if (state.visibleRows[position] !== target.row && rowMatches(sheet.rows[target.row], needle)) {
+			if (positionOf(target.row) < 0 && rowMatches(sheet.rows[target.row], needle)) {
+				const position = insertionPoint(target.row);
 				state.visibleRows.splice(position, 0, target.row);
 				if (sel && sel.row >= position) {
 					state.selection = { ...sel, row: sel.row + 1 };
@@ -1213,8 +1350,7 @@
 		/** @param {string} number row number as labelled; returns its position in visibleRows, or -1 */
 		const rowPosition = number => {
 			const row = Number(number) - 1 - sheet.rowOffset;
-			const position = lowerBound(row);
-			return row >= 0 && state.visibleRows[position] === row ? position : -1;
+			return row >= 0 ? positionOf(row) : -1;
 		};
 		/** @param {string} letters column letters as labelled; returns the column index, or -1 */
 		const colPosition = letters => {
@@ -1485,6 +1621,47 @@
 		}, 150);
 	});
 
+	/**
+	 * Sort the rows of the current sheet by a column: ascending, then descending, then back to the file order.
+	 * Only the view changes. Edited rows keep their place until the next sort, like in a spreadsheet.
+	 * @param {number} col
+	 */
+	function toggleSort(col) {
+		const sheet = currentSheet();
+		if (!sheet) {
+			return;
+		}
+		commitEdit();
+		commitBar();
+		discardDraft();
+		const current = currentSort();
+		if (!current || current.col !== col) {
+			sorts[sheet.name] = { col, dir: "asc" };
+		} else if (current.dir === "asc") {
+			sorts[sheet.name] = { col, dir: "desc" };
+		} else {
+			delete sorts[sheet.name];
+		}
+		// The selection follows its row to its new position.
+		const sel = state.selection;
+		const selectedRow = sel ? state.visibleRows[sel.row] : undefined;
+		const { scrollTop, scrollLeft } = grid;
+		renderTable();
+		grid.scrollTop = scrollTop;
+		grid.scrollLeft = scrollLeft;
+		if (sel && selectedRow !== undefined) {
+			const position = state.visibleRows.indexOf(selectedRow);
+			state.selection = position >= 0 ? { ...sel, row: position } : null;
+		}
+		const moved = state.selection;
+		if (moved && moved.mode !== "col") {
+			scrollIntoView(moved.row, null);
+		}
+		renderBody(true);
+		updateSelectionBar();
+		persist();
+	}
+
 	headerToggle.addEventListener("change", () => {
 		discardDraft();
 		state.header = headerToggle.checked;
@@ -1508,8 +1685,8 @@
 			return;
 		}
 		selectSheet(sheetIndex);
-		const position = lowerBound(row);
-		if (state.visibleRows[position] === row) {
+		const position = positionOf(row);
+		if (position >= 0) {
 			select(position, col);
 		}
 	}

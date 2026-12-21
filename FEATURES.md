@@ -29,6 +29,13 @@ To always open CSV files in the grid, add to your settings:
 - "First row as header" toggle that pins the first row.
 - Drag the right edge of a column letter to resize the column; double-click it to fit the content. Widths are
   kept per sheet.
+- Sort the rows by a column: click the arrow at the right of its column letter to sort ascending, again for
+  descending, and a third time to go back to the file order. Sorting only changes the view, never the file.
+  - Numbers sort by value (`$1,200`, `50%` and `-3` included) before text; text sorts A to Z, ignoring case,
+    with `item2` before `item10`; empty cells always go last; rows with equal values keep their file order.
+  - Row numbers keep showing each row's place in the file, and the status bar shows the sorted column.
+  - Works with the row filter and the header row. An edited row keeps its place until the next sort.
+  - Each sheet keeps its own sort, also after reloading.
 - Follows the current VS Code color theme, including high-contrast themes.
 - Each sheet keeps its selection and scroll position when switching sheets or reloading.
 

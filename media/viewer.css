@@ -251,6 +251,37 @@ tbody th.head-active {
 	color: var(--vscode-list-activeSelectionForeground, var(--vscode-editor-foreground));
 }
 
+/* Sort button at the right of each column letter, left of the resize handle: shown on hover, and always on the
+   sorted column. */
+.sort-button {
+	position: absolute;
+	top: 0;
+	right: 6px;
+	height: 100%;
+	padding: 0 4px;
+	border: none;
+	background: none;
+	color: var(--head-fg);
+	font: inherit;
+	line-height: inherit;
+	cursor: pointer;
+	opacity: 0;
+}
+
+thead tr.letters th:hover .sort-button,
+.sort-button.active {
+	opacity: 1;
+}
+
+.sort-button:hover,
+.sort-button.active {
+	color: var(--vscode-editor-foreground);
+}
+
+.sort-button.active {
+	font-weight: bold;
+}
+
 thead {
 	position: sticky;
 	top: 0;

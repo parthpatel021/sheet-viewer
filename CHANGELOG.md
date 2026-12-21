@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- Sort the rows by a column, ascending or descending, from the arrow in its column letter. Only the view is sorted;
+  the file is unchanged.
+
 ## [0.4.0] - 2026-12-13
 
 ### Added
